@@ -3,13 +3,49 @@
 
 SK_TMPDIR=""
 
+# _sk_fs_dry_run ACTION TARGET —— 「只演练不落盘」模式下的统一出口
+#
+# 为什么需要它：SHELLKIT_DRY_RUN=1 只覆盖 run（跑命令）与 svc（服务写类动作）
+# —— 这两处是「跑一条命令」，干跑就是不打这条命令。
+# 但 fs / config 这层是「直接改文件」，干跑意味着**一个字节都不写**。
+# 以前没有这层，于是 SHELLKIT_DRY_RUN=1 跑一个改配置的脚本，
+# 配置照样被改掉了 —— 演练变成了「照做一遍」。
+#
+# 为什么用独立的开关 SHELLKIT_DRY_RUN_FILES 而不是复用 SHELLKIT_DRY_RUN：
+# SHELLKIT_DRY_RUN 已经是 1.0 之前的兼容承诺面（run / svc 吃它），
+# 让它突然开始拦 fs / conf 的写 ⇒ 既有脚本在 dry-run 下会**从「照做」变成
+# 「不做」** —— 那是改变既有结果，按 COMPATIBILITY.md 要走 minor + 迁移表，
+# 而且会让「演练」悄悄变成「跳过」，比原来的陷阱更危险。
+# 独立开关是 opt-in：默认行为一个字节都不变。
+#
+# 干跑时打印一行到 stderr（stdout 仍然只给数据），并返回 0 ——
+# 「跳过」不是错误，调用方的成功路径不该因此变红。
+#
+# 返回 1 表示「不在干跑模式」，调用方继续正常执行。
+#
+# @exitcode 0 不在干跑模式（调用方继续做事）
+# @exitcode 1 在干跑模式（已打印计划，什么都没做）
+_sk_fs_dry_run() {
+  local __action=${1:-} __target=${2:-}
+  if [ "${SHELLKIT_DRY_RUN_FILES:-0}" != "1" ]; then
+    return 1
+  fi
+  printf '[dry-run] %s %s
+' "$__action" "$__target" >&2
+  return 0
+}
+
 # fs_ensure_dir DIR [MODE] —— 幂等建目录；给了 MODE 就 chmod
 # @exitcode 0 目录已存在或建好
 # @exitcode 2 没给参数
 # @exitcode 1 mkdir 失败
+# @stability stable
 fs_ensure_dir() {
   local __dir=${1:-} __mode=${2:-}
   _sk_need_args "$#" 1 "fs_ensure_dir DIR [MODE]" || return $?
+  if _sk_fs_dry_run "mkdir" "$__dir"; then
+    return 0
+  fi
   if [ ! -d "$__dir" ]; then
     mkdir -p "$__dir" || return 1
   fi
@@ -28,9 +64,13 @@ fs_ensure_dir() {
 # 与 fs_atomic_copy 的分工：那个不传 MODE 时保留目标原权限，这个总是按 MODE 写 ——
 # 「写内容」的场景（清单、配置）要的就是「权限是定死的」，不然改一次配置就把
 # 权限改了。
+# @stability stable
 fs_atomic_write() {
   local __file=${1:-} __content=${2:-} __mode=${3:-600} __dir __tmp
   _sk_need_args "$#" 2 "fs_atomic_write FILE CONTENT [MODE]" || return $?
+  if _sk_fs_dry_run "write" "$__file"; then
+    return 0
+  fi
   __dir=$(dirname "$__file")
   fs_ensure_dir "$__dir" "" || return 1
   __tmp=$(mktemp "$__file.tmp.XXXXXX") || return 1
@@ -84,12 +124,17 @@ _sk_fs_mode() {
 # @exitcode 0 复制成功
 # @exitcode 2 参数错
 # @exitcode 1 源不存在、建目录、落临时文件或改名失败
+# @stability stable
 fs_atomic_copy() {
   local __src=${1:-} __dst=${2:-} __mode=${3:-} __dir __tmp __perm=""
   _sk_need_args "$#" 2 "fs_atomic_copy SRC DST [MODE]" || return $?
   if [ ! -f "$__src" ]; then
     log_error "$(_t 'source file does not exist'): $__src"
     return 1
+  fi
+  # 守卫放在前置条件之后：干跑只该短路「写盘」，不该短路「判对错」
+  if _sk_fs_dry_run "copy" "$__src -> $__dst"; then
+    return 0
   fi
   __dir=$(dirname "$__dst")
   fs_ensure_dir "$__dir" "" || return 1
@@ -119,13 +164,20 @@ fs_atomic_copy() {
 }
 
 # fs_backup FILE [KEEP] —— 产出 FILE.bak.YYYYmmddHHMMSS，按名升序保留最新 KEEP 份
+#
+# 备份文件本身也是「同目录临时文件 + rename」写出来的：中途被打断时要么没有
+# 这份备份、要么是一份完整可用的，不会留下半截内容去顶掉完好的旧备份。
 # @exitcode 0 备份成功（或文件本来就不存在）
 # @exitcode 2 参数错（保留份数不是正整数）
 # @exitcode 1 备份失败
+# @stability stable
 fs_backup() {
-  local __file=${1:-} __keep=${2:-3} __stamp __bak __x __i=0 __total __seq=0
+  local __file=${1:-} __keep=${2:-3} __stamp __bak __tmp __x __i=0 __total __seq=0
   local -a __list=()
   _sk_need_args "$#" 1 "fs_backup FILE [KEEP]" || return $?
+  if _sk_fs_dry_run "backup" "$__file"; then
+    return 0
+  fi
   case "$__keep" in
     '' | *[!0-9]*)
       log_error "$(_t 'invalid keep count'): $__keep"
@@ -143,8 +195,27 @@ fs_backup() {
     __seq=$((__seq + 1))
     __bak="$__file.bak.$__stamp.$$-$__seq"
   done
-  cp -p "$__file" "$__bak" || return 1
+  # 落盘用「同目录临时文件 + rename」（坑 9），不直接 cp 到最终名字：
+  # cp 先建目标再往里写，写到一半被打断（断电、磁盘满、进程被杀）留下的是
+  # **半截备份** —— 既不是旧内容也不是新内容，而下面的轮转还会把它当成一份
+  # 合格的备份计数，把真正完好的旧备份挤掉（一次失败带走两份历史）。
+  # cp -p 的语义保留：权限与时间戳跟着源，备份要能原样还原。
+  __tmp=$(mktemp "$__bak.tmp.XXXXXX") || return 1
+  if ! cp -p "$__file" "$__tmp"; then
+    rm -f "$__tmp"
+    return 1
+  fi
+  if ! mv -f "$__tmp" "$__bak"; then
+    rm -f "$__tmp"
+    return 1
+  fi
   for __x in "$__file".bak.*; do
+    # 原子写的临时文件不是备份：名字也以 .bak. 开头，混进轮转就会顶掉一份真备份。
+    # 只认「以 .tmp.<6 位随机串> 结尾」这一种形态 —— 文件名自己带 .tmp. 的备份
+    # （x.tmp.conf.bak.<时间戳>.<pid>）不会被误伤。
+    case "$__x" in
+      *.tmp.??????) continue ;;
+    esac
     if [ -e "$__x" ]; then
       __list[${#__list[@]}]=$__x
     fi
@@ -163,8 +234,7 @@ fs_backup() {
 #
 # 两个不变量：不是绝对路径，且不含 .. 路径组件。
 # 清单 / 配置里读出来的名字会被拼进根路径 —— 名字里带 ../ 就能把文件写到根之外。
-# 与 CLI 里的 _sk_upgrade_rel_safe 同判据（那是升级路径的私有版本）；
-# 这里是库里的公共内部实现，skill 安装 / 卸载与库用户都用它。
+# 库里只有这一份实现：shellkit 的升级路径也调它（CLI 不再持有私有副本）。
 _sk_fs_rel_safe() {
   local __rel=${1:-}
   case "$__rel" in
@@ -181,7 +251,7 @@ _sk_fs_rel_safe() {
 # BASE 必须是解析过的绝对路径（pwd -P）：中间目录的符号链接也要解析，
 # 工程里有个 tests/ 指向工程外，那不是「工程内的路径」。目标所在的目录
 # 还不存在时，向上找到第一个存在的祖先再判。
-# 与 CLI 里的 _sk_upgrade_in_dir 同判据；这里是库里的公共内部实现。
+# 库里只有这一份实现：shellkit 的升级路径也调它（CLI 不再持有私有副本）。
 _sk_fs_in_dir() {
   local __base=${1:-} __tgt=${2:-} __dir __parent
   if [ -z "$__base" ] || [ -z "$__tgt" ]; then
@@ -241,19 +311,56 @@ _sk_fs_no_symlink_below() {
   return 0
 }
 
-# _sk_fs_own_read FILE —— 读一份所有权清单（「相对路径 TAB 内容指纹」每行一条）
+# 所有权清单的 schema 版本（issue #78）
+#
+# 措辞与工程清单（.shellkit-manifest 的 manifest_version=2）保持一致 ——
+# 同一个仓库里同一件事只该有一种写法。没有版本行的老清单按 v1 处理：
+# 条目语义与版本化之前逐字节一致。
+_SK_OWN_MANIFEST_VERSION=1
+
+# _sk_fs_own_read FILE —— 读一份所有权清单（首行 manifest_version，其后 rel TAB sum）
 #
 # 读进 _SK_OWN_RELS[] 与 _SK_OWN_SUMS[] 两个平行数组。文件不存在是正常态
 # （还没装过），返回 0、数组为空；格式不对的行跳过并告警 —— 清单损坏不该
 # 把卸载卡死，但也不能静默：用户得知道「清单不完整，可能有东西删不掉」。
+#
+# 版本规则（issue #78）：
+#   - 没有版本行 ⇒ v1（版本化之前的老清单，条目语义与今天完全一致）；
+#   - 版本 ≤ 本构建支持的最高版 ⇒ 照常读（当前只支持 v1）；
+#   - 版本更高 / 读不懂 ⇒ **告警并整份拒读**（数组留空，返回 0）——
+#     宁可让调用方走「没有清单」的退化判据，也绝不按猜出来的格式去删文件。
+#     返回 0 是刻意的：调用方都不带 `||`，返回非零会在 set -e 下打死整个 CLI。
 _sk_fs_own_read() {
-  local __file=${1:-} __line __rel __sum __bad=0
+  local __file=${1:-} __line __rel __sum __bad=0 __ver=1
   _SK_OWN_RELS=()
   _SK_OWN_SUMS=()
   [ -n "$__file" ] || return 1
   [ -f "$__file" ] || return 0
+  # 第一行单独读（bash 内建 read，不 fork）：它是版本行还是条目，决定了
+  # 整份清单能不能按当前格式解释。
+  __line=""
+  IFS= read -r __line <"$__file" || true
+  case "$__line" in
+    manifest_version=*)
+      __ver=${__line#manifest_version=}
+      case "$__ver" in
+        '' | *[!0-9]*)
+          log_warn "$(_t 'the ownership manifest version is unreadable; entries were ignored'): $__file ($__line)"
+          return 0
+          ;;
+      esac
+      if [ "$__ver" -gt "$_SK_OWN_MANIFEST_VERSION" ]; then
+        log_warn "$(_t 'the ownership manifest version is newer than this build understands; entries were ignored'): $__file (v$__ver > v$_SK_OWN_MANIFEST_VERSION)"
+        return 0
+      fi
+      ;;
+  esac
   while IFS=$'\t' read -r __rel __sum || [ -n "$__rel" ]; do
     [ -n "$__rel" ] || continue
+    # 版本行没有 TAB，不参与条目解析，也不该被记成「损坏」
+    case "$__rel" in
+      manifest_version=*) continue ;;
+    esac
     if [ -z "$__sum" ]; then
       __bad=$((__bad + 1))
       continue
@@ -285,6 +392,11 @@ _sk_fs_own_sum() {
 # 数组来自 _SK_OWN_RELS / _SK_OWN_SUMS，调用方改完数组后调它拿文本，自己落盘。
 _sk_fs_own_render() {
   local __i=0
+  # 首行写 schema 版本（issue #78）。三个写入点（_sk_own_sync、skill install、
+  # skill uninstall 重写）都经由这里，调用方零改动。
+  # 已知的跨版本噪音：v0.18.0 及更早的 _sk_fs_own_read 不认这一行，会把它记成
+  # 1 条「损坏」并告警 —— 条目与删除决策不受影响（见 docs/MIGRATING.md）。
+  printf 'manifest_version=%s\n' "$_SK_OWN_MANIFEST_VERSION"
   while [ "$__i" -lt "${#_SK_OWN_RELS[@]}" ]; do
     printf '%s\t%s\n' "${_SK_OWN_RELS[$__i]}" "${_SK_OWN_SUMS[$__i]}"
     __i=$((__i + 1))
@@ -318,9 +430,13 @@ _sk_fs_has_newline() {
 # @exitcode 0 文件已含该行或已写入
 # @exitcode 2 参数错（行为空或含换行）
 # @exitcode 1 写文件失败
+# @stability stable
 fs_ensure_line() {
   local __file=${1:-} __line=${2:-} __tmp
   _sk_need_args "$#" 1 "fs_ensure_line FILE LINE" || return $?
+  if _sk_fs_dry_run "ensure-line" "$__file"; then
+    return 0
+  fi
   if [ -z "$__line" ]; then
     log_error "$(_t 'line must not be empty')"
     return "$SK_USAGE"
@@ -358,10 +474,14 @@ fs_ensure_line() {
 # @exitcode 0 区块已存在或已写入
 # @exitcode 2 参数错（区块标识非法）
 # @exitcode 1 写文件失败
+# @stability stable
 fs_ensure_block() {
   local __file=${1:-} __begin=${2:-} __end=${3:-} __content=${4:-}
   local __tmp __cf __src
   _sk_need_args "$#" 3 "fs_ensure_block FILE BEGIN END [CONTENT]" || return $?
+  if _sk_fs_dry_run "ensure-block" "$__file"; then
+    return 0
+  fi
   if [ -z "$__begin" ] || [ -z "$__end" ]; then
     log_error "$(_t 'block markers must not be empty')"
     return "$SK_USAGE"
@@ -431,12 +551,17 @@ fs_ensure_block() {
 # @exitcode 0 软链已就位
 # @exitcode 2 参数错
 # @exitcode 1 建链失败
+# @stability stable
 fs_ensure_symlink() {
   local __target=${1:-} __link=${2:-} __cur
   _sk_need_args "$#" 2 "fs_ensure_symlink TARGET LINK" || return $?
   if [ -z "$__target" ] || [ -z "$__link" ]; then
     log_error "$(_t 'fs_ensure_symlink requires TARGET and LINK')"
     return "$SK_USAGE"
+  fi
+  # 守卫放在参数校验之后：干跑也不该把「用法错」吞成成功
+  if _sk_fs_dry_run "symlink" "$__target -> $__link"; then
+    return 0
   fi
   fs_ensure_dir "$(dirname "$__link")" "" || return 1
   if [ -L "$__link" ]; then
@@ -472,6 +597,7 @@ _sk_tmp_base() {
 # 它不注册 trap，外部有 EXIT 需求请用 fs_tmp_init。
 # @exitcode 0 成功（stdout 输出临时目录路径）
 # @exitcode 1 建不了临时目录
+# @stability stable
 fs_tmpdir() {
   local __base __dir
   if [ -n "${SK_TMPDIR:-}" ] && [ -d "$SK_TMPDIR" ]; then
@@ -497,6 +623,7 @@ fs_tmpdir() {
 # 与调用方自己的 trap 共存（trap_install 会链式保留已有 EXIT trap）。
 # @exitcode 0 成功（初始化当前工程的临时目录）
 # @exitcode 1 建不了临时目录
+# @stability stable
 fs_tmp_init() {
   if ! fs_tmpdir >/dev/null; then
     return 1

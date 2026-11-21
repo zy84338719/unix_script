@@ -13,6 +13,17 @@ export TEST_ROOT TEST_TMP_ROOT
 # 要测本地化行为的用例自己写 SHELLKIT_LANG=zh_CN 覆盖掉这一行。
 export SHELLKIT_LANG=en
 
+# git 提交身份：测试里凡是要提交的地方都用固定身份。
+#
+# 为什么不能靠机器的全局 git 配置：GitHub runner 上**没有** user.email ——
+# `git commit` 直接报「Author identity unknown」退出 128。测试因此在 CI 上红过
+# （test_git.sh 里有个 clone 忘了设身份，本机有全局身份所以一直是绿的）。
+# 环境变量优先级高于任何 git config ⇒ 这里设一次，全部用例都覆盖到。
+export GIT_AUTHOR_NAME="shellkit-test"
+export GIT_AUTHOR_EMAIL="test@example.com"
+export GIT_COMMITTER_NAME="shellkit-test"
+export GIT_COMMITTER_EMAIL="test@example.com"
+
 _fail() {
   printf 'FAIL: %s\n' "$*" >&2
   exit 1
@@ -90,12 +101,25 @@ assert_stdout_empty() {
   return 0
 }
 
+# _file_mode FILE —— 权限位（八进制）；取不到就输出空
+#
+# 与 lib/core/fs.sh 的 _sk_fs_mode 同一条纪律：**输出必须是八进制**。
+# GNU 的 stat -f 是 --file-system，会吐 `File: "..."` 这种内容且可能退出 0 ——
+# 原来「退出码为 0 就认它」的写法会把文件系统信息当成权限值（CI run 43238779798
+# 的 perm.mode 判据就是这么红的）。
 _file_mode() {
-  if stat -f '%Lp' "$1" >/dev/null 2>&1; then
-    stat -f '%Lp' "$1"
+  local __m=""
+  if __m=$(stat -f '%Lp' "$1" 2>/dev/null); then
+    case "$__m" in
+      '' | *[!0-7]*) __m="" ;;
+    esac
   else
-    stat -c '%a' "$1"
+    __m=""
   fi
+  if [ -z "$__m" ]; then
+    __m=$(stat -c '%a' "$1" 2>/dev/null) || __m=""
+  fi
+  printf '%s' "$__m"
 }
 
 assert_file_mode() {

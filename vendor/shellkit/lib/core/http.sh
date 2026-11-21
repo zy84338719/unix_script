@@ -2,6 +2,8 @@
 #
 # HTTP 客户端：基于 curl 的通用请求 + JSON 解析。
 #
+# curl 经 run 执行（依赖 run 模块）：失败时打印的是脱敏后的命令行。
+#
 # 全库约定在这里同样成立：stdout 只给数据，日志一律 stderr；
 # 出参用 printf -v 写全局变量，不去改调用方的局部变量。
 #
@@ -337,7 +339,12 @@ _sk_http_exec() {
     return "$SK_ERR"
   }
 
-  __code=$(curl -sS ${_SK_HTTP_CURL_ARGS[@]+"${_SK_HTTP_CURL_ARGS[@]}"} -D "$__head_file" -o "$__body_file" -w '%{http_code}' "$_SK_HTTP_URL")
+  # 经 run 执行，不直接调 curl（SECURITY.md 偏差 7）：
+  #   --always  不让 SHELLKIT_DRY_RUN 把请求「跳过」—— 那会让调用方读到空状态码；
+  #   --no-die  成败在下面自己判，run 只负责执行与**脱敏后的**命令行。
+  # 差别只在失败那一刻：多一行形如「command failed: curl … Authorization: ***」的
+  # 日志，请求头里的令牌被 run 的脱敏挡住，而不是整条命令行要么不打印、要么原文照打。
+  __code=$(run --always --no-die -- curl -sS ${_SK_HTTP_CURL_ARGS[@]+"${_SK_HTTP_CURL_ARGS[@]}"} -D "$__head_file" -o "$__body_file" -w '%{http_code}' "$_SK_HTTP_URL")
   __rc=$?
 
   if [ "$__rc" -ne 0 ]; then
@@ -448,6 +455,7 @@ _sk_http_json_validate() {
 # @exitcode 3 没有 curl
 # @exitcode 4 网络层失败（连不上、超时、DNS 失败）
 # @see net_json
+# @stability experimental
 net_request() {
   _sk_need_args "$#" 2 "net_request METHOD URL [--header 'K: V'] [--data STR] [--json STR] [--timeout SEC] [--connect-timeout SEC] [--output FILE]" || return $?
   _sk_http_parse "$@" || return $?
@@ -468,6 +476,7 @@ net_request() {
 # @exitcode 4 网络层失败
 # @exitcode 5 响应不是合法 JSON，或路径取不到
 # @see net_request
+# @stability experimental
 net_json() {
   _sk_need_args "$#" 2 "net_json METHOD URL [--header 'K: V'] [--data STR] [--json STR] [--path KEY]" || return $?
   # 先查解析器：连解析器都没有，就不该把请求发出去
@@ -495,6 +504,7 @@ net_json() {
 # @param TEXT 原始文本
 # @exitcode 0 转义成功
 # @see net_json
+# @stability experimental
 net_escape_json() {
   local __text=${1:-} __out="" __rc
   if command -v jq >/dev/null 2>&1; then
@@ -623,6 +633,7 @@ _sk_http_github_asset() {
 # @param REPO 形如 owner/repo
 # @exitcode 0 完成（stdout 输出 tag；查不到时为空串）
 # @exitcode 2 缺参数
+# @stability experimental
 http_github_latest_tag() {
   local __repo=${1:-} __body __tag
   if [ -z "$__repo" ]; then
@@ -643,6 +654,7 @@ http_github_latest_tag() {
 # @param PATTERN 匹配 browser_download_url 的正则
 # @exitcode 0 完成（stdout 输出 URL；没有匹配时为空串）
 # @exitcode 2 缺参数
+# @stability experimental
 http_github_release_asset() {
   local __repo=${1:-} __pat=${2:-} __body __url
   if [ -z "$__repo" ] || [ -z "$__pat" ]; then

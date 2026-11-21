@@ -134,6 +134,7 @@ _sk_lock_hook() {
 # @exitcode 0 拿到锁（并挂进清理栈）
 # @exitcode 2 锁名非法
 # @exitcode 3 别人正持有（超时或僵锁）
+# @stability stable
 lock_acquire() {
   local __name=${1:-} __wait=${2:-0} __dir __i=0 __stale_tries=0
   if ! _sk_lock_name_ok "$__name"; then
@@ -172,6 +173,7 @@ lock_acquire() {
 # @exitcode 0 释放成功（或本来就没锁）
 # @exitcode 2 锁名非法
 # @exitcode 3 锁被别的进程持有
+# @stability stable
 lock_release() {
   local __name=${1:-} __dir __pid
   if ! _sk_lock_name_ok "$__name"; then
@@ -196,6 +198,7 @@ lock_release() {
 # @exitcode 0 锁着
 # @exitcode 1 没锁
 # @exitcode 2 锁名非法
+# @stability stable
 lock_held() {
   local __name=${1:-} __dir __pid
   if ! _sk_lock_name_ok "$__name"; then

@@ -6,9 +6,9 @@
 #, fuzzy
 msgid ""
 msgstr ""
-"Project-Id-Version: shellkit 0.17.0\n"
+"Project-Id-Version: shellkit 1.5.0\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-12 16:29+0800\n"
+"POT-Creation-Date: 2026-11-21 04:24+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -16,6 +16,66 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=CHARSET\n"
 "Content-Transfer-Encoding: 8bit\n"
+
+msgid "a path with a different type existed at the destination"
+msgstr ""
+
+msgid "archive not found"
+msgstr ""
+
+msgid "cannot recognize the archive format"
+msgstr ""
+
+msgid "cannot create a temporary file"
+msgstr ""
+
+msgid "the decompressor for this archive format is not available"
+msgstr ""
+
+msgid "cannot list the archive"
+msgstr ""
+
+msgid "the archive is truncated or has trailing data"
+msgstr ""
+
+msgid "the checksum does not match"
+msgstr ""
+
+msgid "the destination is a symlink"
+msgstr ""
+
+msgid "the destination is not a directory"
+msgstr ""
+
+msgid "cannot create a temporary directory"
+msgstr ""
+
+msgid "the archive contains unsafe paths and was not extracted"
+msgstr ""
+
+msgid "the archive contains unsafe symlinks and was not extracted"
+msgstr ""
+
+msgid "unzip is required to extract zip archives"
+msgstr ""
+
+msgid "cannot extract the archive"
+msgstr ""
+
+msgid "the extracted files contain a symlink that escapes the destination"
+msgstr ""
+
+msgid "the old destination could not be restored, it is left at"
+msgstr ""
+
+msgid "cannot move the extracted files into the destination"
+msgstr ""
+
+msgid "the destination permissions could not be restored"
+msgstr ""
+
+msgid "cannot create the destination directory"
+msgstr ""
 
 msgid "invalid command name"
 msgstr ""
@@ -104,6 +164,9 @@ msgstr ""
 msgid "configuration file is not initialized"
 msgstr ""
 
+msgid "failed to write the file"
+msgstr ""
+
 msgid "invalid exit code"
 msgstr ""
 
@@ -120,6 +183,14 @@ msgid "source file does not exist"
 msgstr ""
 
 msgid "invalid keep count"
+msgstr ""
+
+msgid "the ownership manifest version is unreadable; entries were ignored"
+msgstr ""
+
+msgid ""
+"the ownership manifest version is newer than this build understands; entries "
+"were ignored"
 msgstr ""
 
 msgid "the ownership manifest is damaged; entries were ignored"
@@ -147,6 +218,60 @@ msgid "refusing to replace a non-symlink"
 msgstr ""
 
 msgid "refusing to use a symlinked temporary directory"
+msgstr ""
+
+msgid "the repository path is required"
+msgstr ""
+
+msgid "target directory does not exist"
+msgstr ""
+
+msgid "not a git repository"
+msgstr ""
+
+msgid "the default branch is ambiguous; several remote branches exist"
+msgstr ""
+
+msgid "the default branch cannot be resolved"
+msgstr ""
+
+msgid "cannot read the repository status"
+msgstr ""
+
+msgid "no tag found"
+msgstr ""
+
+msgid "the branch name is required"
+msgstr ""
+
+msgid "the repository has uncommitted changes"
+msgstr ""
+
+msgid "the remote branch does not exist"
+msgstr ""
+
+msgid "the working tree is in a detached HEAD state"
+msgstr ""
+
+msgid "the working tree is on another branch"
+msgstr ""
+
+msgid "the branch cannot fast-forward; local commits would be lost"
+msgstr ""
+
+msgid "the target reference is required"
+msgstr ""
+
+msgid "refusing to write through a symlink"
+msgstr ""
+
+msgid "cannot resolve the target directory"
+msgstr ""
+
+msgid "the worktree path must be outside the repository"
+msgstr ""
+
+msgid "the branch already exists; the start point must be omitted"
 msgstr ""
 
 msgid "URL is required"
@@ -230,6 +355,12 @@ msgstr ""
 msgid "curl is required for HTTP probing"
 msgstr ""
 
+msgid "a newer version is available"
+msgstr ""
+
+msgid "run shellkit update"
+msgstr ""
+
 msgid "no supported package manager found"
 msgstr ""
 
@@ -243,6 +374,45 @@ msgid "Cannot obtain sudo permission"
 msgstr ""
 
 msgid "Unsupported package manager"
+msgstr ""
+
+msgid "refusing to use a symlinked runtime directory"
+msgstr ""
+
+msgid "cannot create the runtime directory"
+msgstr ""
+
+msgid "invalid process name"
+msgstr ""
+
+msgid "the process is already running"
+msgstr ""
+
+msgid "the process group is unavailable; only the main process can be stopped"
+msgstr ""
+
+msgid "the process exited immediately"
+msgstr ""
+
+msgid "cannot stop the process"
+msgstr ""
+
+msgid "invalid interval"
+msgstr ""
+
+msgid "invalid backoff"
+msgstr ""
+
+msgid "invalid restart limit"
+msgstr ""
+
+msgid "waiting before the next restart"
+msgstr ""
+
+msgid "the watchdog could not start the process"
+msgstr ""
+
+msgid "the watchdog gave up after too many failed restarts"
 msgstr ""
 
 msgid "Non-interactive mode requires a default value"
@@ -272,6 +442,15 @@ msgstr ""
 msgid "invalid choice"
 msgstr ""
 
+msgid "invalid count"
+msgstr ""
+
+msgid "default value is not a valid selection"
+msgstr ""
+
+msgid "invalid selection"
+msgstr ""
+
 msgid "circular dependency detected"
 msgstr ""
 
@@ -284,7 +463,13 @@ msgstr ""
 msgid "invalid retry count"
 msgstr ""
 
+msgid "attempt timed out, retrying"
+msgstr ""
+
 msgid "attempt failed, retrying"
+msgstr ""
+
+msgid "giving up after retries (timed out)"
 msgstr ""
 
 msgid "giving up after retries"
@@ -309,9 +494,6 @@ msgid "invalid timeout"
 msgstr ""
 
 msgid "run_concurrent requires a command"
-msgstr ""
-
-msgid "cannot create a temporary directory"
 msgstr ""
 
 msgid "timeout command not found, running without a timeout"
@@ -404,6 +586,9 @@ msgstr ""
 msgid "value not in allowed set"
 msgstr ""
 
+msgid "the vendor directory must be inside the project directory"
+msgstr ""
+
 msgid "the library is only partially loaded"
 msgstr ""
 
@@ -443,7 +628,7 @@ msgstr ""
 msgid "generate man pages"
 msgstr ""
 
-msgid "print a shell completion script"
+msgid "print or install a shell completion script"
 msgstr ""
 
 msgid "installation"
@@ -467,10 +652,69 @@ msgstr ""
 msgid "usage"
 msgstr ""
 
+msgid "skipped a path outside the install directory"
+msgstr ""
+
+msgid "refusing to remove through a symlink"
+msgstr ""
+
 msgid "the target is a symlink, left alone"
 msgstr ""
 
+msgid "not a regular file, left alone"
+msgstr ""
+
 msgid "modified locally, left alone"
+msgstr ""
+
+msgid "cannot stage the file to keep"
+msgstr ""
+
+msgid "no ownership baseline, left alone (use --force to overwrite)"
+msgstr ""
+
+msgid "the staged copy of a kept file is missing"
+msgstr ""
+
+msgid "cannot restore the file kept for the user"
+msgstr ""
+
+msgid "the restored file does not match the kept copy"
+msgstr ""
+
+msgid "both copies are broken, nothing was removed, reinstall shellkit"
+msgstr ""
+
+msgid "the vendored library is at a different location"
+msgstr ""
+
+msgid "point shellkit at it instead of creating a second copy"
+msgstr ""
+
+msgid "this sync introduces a name collision with the library"
+msgstr ""
+
+msgid "the project defines it at"
+msgstr ""
+
+msgid "the library defines it at"
+msgstr ""
+
+msgid ""
+"whichever is sourced last wins; rename the project function, or re-run with "
+"--allow-shadow to sync anyway"
+msgstr ""
+
+msgid "name collision with the library, allowed by --allow-shadow"
+msgstr ""
+
+msgid "the project defines a function with the same name as the library"
+msgstr ""
+
+msgid "whichever is sourced last wins"
+msgstr ""
+
+msgid "refusing to write outside the project directory"
 msgstr ""
 
 msgid "syncing"
@@ -592,7 +836,7 @@ msgstr ""
 msgid "the upgrade journal is damaged; entries were ignored"
 msgstr ""
 
-msgid "target directory does not exist"
+msgid "--diff requires --check"
 msgstr ""
 
 msgid "it does not look like a shellkit-generated project"
@@ -604,9 +848,6 @@ msgstr ""
 msgid "the project name in the manifest is not a valid name"
 msgstr ""
 
-msgid "cannot resolve the target directory"
-msgstr ""
-
 msgid "upgrading"
 msgstr ""
 
@@ -616,9 +857,6 @@ msgstr ""
 msgid ""
 "the manifest predates the fingerprint baseline; files that cannot be "
 "verified are left alone"
-msgstr ""
-
-msgid "refusing to write outside the project directory"
 msgstr ""
 
 msgid "the target path is blocked by a file"
@@ -648,9 +886,6 @@ msgstr ""
 msgid "would update"
 msgstr ""
 
-msgid "failed to write the file"
-msgstr ""
-
 msgid "added"
 msgstr ""
 
@@ -664,6 +899,21 @@ msgid "failed to sync the vendored library"
 msgstr ""
 
 msgid "upgrade finished"
+msgstr ""
+
+msgid "HOME is not set; cannot install completion"
+msgstr ""
+
+msgid "invalid program name"
+msgstr ""
+
+msgid "cannot write the completion file"
+msgstr ""
+
+msgid "restart your shell or source that file to activate completion"
+msgstr ""
+
+msgid "add its directory to fpath and run compinit to activate completion"
 msgstr ""
 
 msgid "the library could not be loaded"
@@ -720,7 +970,13 @@ msgstr ""
 msgid "the vendored library path is not a directory"
 msgstr ""
 
+msgid "the vendored library path is invalid"
+msgstr ""
+
 msgid "vendor copy matches the bundled library"
+msgstr ""
+
+msgid "point shellkit at it"
 msgstr ""
 
 msgid "no vendored library found"
@@ -783,6 +1039,14 @@ msgstr ""
 msgid "refusing to overwrite a directory that is not a shellkit vendor"
 msgstr ""
 
+msgid "the vendored library was not updated"
+msgstr ""
+
+msgid ""
+"files without an ownership baseline are kept; re-run with --force to "
+"overwrite them"
+msgstr ""
+
 msgid "load it from your scripts"
 msgstr ""
 
@@ -840,19 +1104,31 @@ msgstr ""
 msgid "where to read more"
 msgstr ""
 
+msgid "remembered the client in"
+msgstr ""
+
+msgid "the skill was not updated"
+msgstr ""
+
 msgid "the skill package is incomplete"
 msgstr ""
 
 msgid "the target exists and is not a directory"
 msgstr ""
 
-msgid "refusing to write through a symlink"
+msgid "recovering the skill copy after an interrupted install"
 msgstr ""
 
 msgid "the skill is up to date"
 msgstr ""
 
-msgid "skipped a path outside the install directory"
+msgid "the staged skill copy failed verification"
+msgstr ""
+
+msgid "the staged skill copy could not be committed"
+msgstr ""
+
+msgid "skill install failed mid-commit; the previous copy was restored"
 msgstr ""
 
 msgid ""
@@ -877,6 +1153,12 @@ msgstr ""
 msgid "not installed"
 msgstr ""
 
+msgid "discovered, not in the list yet"
+msgstr ""
+
+msgid "install with"
+msgstr ""
+
 msgid ""
 "the client directory is a convention of each client; use --dir if it is wrong"
 msgstr ""
@@ -884,7 +1166,13 @@ msgstr ""
 msgid "installed the skill into"
 msgstr ""
 
+msgid "the client could not be remembered; add it by hand to"
+msgstr ""
+
 msgid "unknown AI client"
+msgstr ""
+
+msgid "found a candidate directory"
 msgstr ""
 
 msgid "no AI client directory found; use --dir"
@@ -923,13 +1211,44 @@ msgstr ""
 msgid "nothing was removed, delete that directory by hand if you are sure"
 msgstr ""
 
+msgid "refusing to purge: not a shellkit install directory"
+msgstr ""
+
+msgid ""
+"legacy install without ownership fingerprints; every file listed in MANIFEST "
+"will be removed (--legacy)"
+msgstr ""
+
+msgid "refusing to remove a legacy install without ownership fingerprints"
+msgstr ""
+
+msgid ""
+"run install-self --force to adopt fingerprints (this can overwrite local "
+"edits), then uninstall; or rerun with --legacy to remove every file listed "
+"in the old manifest"
+msgstr ""
+
+msgid ""
+"--legacy applies only to installs without ownership fingerprints; using the "
+"default ownership checks"
+msgstr ""
+
 msgid "removing"
 msgstr ""
 
 msgid "failed to remove"
 msgstr ""
 
+msgid "kept files that are not ours"
+msgstr ""
+
+msgid "use --purge to remove them too"
+msgstr ""
+
 msgid "leftover files were kept"
+msgstr ""
+
+msgid "failed to write the ownership baseline"
 msgstr ""
 
 msgid "left the symlink alone, it points elsewhere"

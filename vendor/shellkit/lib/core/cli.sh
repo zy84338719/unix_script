@@ -12,6 +12,7 @@ SK_CLI_GROUP_TITLE=""
 # cli_group TITLE —— 后续注册的命令归入该分组
 # @exitcode 0 成功
 # @exitcode 2 分组名非法
+# @stability experimental
 cli_group() {
   SK_CLI_GROUP_TITLE=${1:-}
 }
@@ -27,6 +28,7 @@ _sk_is_cmd_name() {
 # cli_cmd NAME DESC [USAGE] —— 注册一个子命令；要写在命令文件末尾
 # @exitcode 0 注册成功
 # @exitcode 2 命令名非法或与已有命令重名
+# @stability experimental
 cli_cmd() {
   local __name=${1:-} __desc=${2:-} __usage=${3:-}
   if ! _sk_is_cmd_name "$__name"; then
@@ -47,6 +49,7 @@ cli_cmd() {
 # cli_has NAME —— 该命令是否已注册
 # @exitcode 0 有这个命令
 # @exitcode 1 没有
+# @stability experimental
 cli_has() {
   local __n=${1:-} __x
   if [ "${#SK_CLI_NAMES[@]}" -eq 0 ]; then
@@ -65,6 +68,7 @@ _sk_cmd_fn() { printf 'cmd_%s' "$(printf '%s' "${1:-}" | tr '-' '_')"; }
 
 # cli_usage_cmd NAME —— 打印单个子命令的用法行
 # @exitcode 0 总是成功（把用法打到 stdout）
+# @stability experimental
 cli_usage_cmd() {
   local __name=${1:-} __i=0 __prog
   __prog=${SK_PROG:-$(basename "$0")}
@@ -85,6 +89,7 @@ cli_usage_cmd() {
 
 # cli_usage_global —— 打印总用法：命令按分组，选项固定五条
 # @exitcode 0 总是成功（把用法打到 stdout）
+# @stability experimental
 cli_usage_global() {
   local __i=0 __max=8 __len __grp="" __prog
   __prog=${SK_PROG:-$(basename "$0")}
@@ -117,6 +122,37 @@ cli_usage_global() {
   return 0
 }
 
+# _sk_cli_opts_of USAGE —— 从 usage 字符串提取选项，空格分隔输出
+#
+# usage 是命令选项的唯一真相源（cli_cmd 第三参）—— 补全不再另立一份选项
+# 清单：新加 cli_cmd 或改 usage，补全自动跟上（模块清单曾经两处各写一份、
+# 迟早漂移的教训在这里同样适用）。
+#
+# 逐个剥 [ ... ] 组、组内取第一个词：不能按空格分词再匹配 ——
+# [--dir DIR] 这种「选项 + 占位符」会被拆成 [--dir 与 DIR] 两个残词，
+# 一个都匹配不上（doctor 的 --dir 就这么丢过）。
+# 只收 - 开头的组：[bash|zsh] 这类位置参数不是选项；
+# [--name NAME] 取 --name —— NAME 是占位符，进了补全就是污染。
+# @exitcode 0 总是成功（没有选项时输出空串）
+_sk_cli_opts_of() {
+  local __rest=${1:-} __grp __out=""
+  while :; do
+    case "$__rest" in
+      *\[*\]*)
+        __rest=${__rest#*\[}
+        __grp=${__rest%%\]*}
+        __rest=${__rest#*\]}
+        __grp=${__grp%% *}
+        case "$__grp" in
+          --?* | -?) __out="${__out} $__grp" ;;
+        esac
+        ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "${__out# }"
+}
+
 # cli_completion_script [bash|zsh] —— 生成补全脚本
 #
 # 子命令名取自注册表，所以新加一个 cli_cmd，补全里自动就有了 ——
@@ -124,8 +160,10 @@ cli_usage_global() {
 # 程序名取 SK_PROG（生成出来的工程可以在自己的入口里设成自己的名字）。
 # @exitcode 0 成功（stdout 输出补全脚本）
 # @exitcode 2 不认识的 shell
+# @stability experimental
 cli_completion_script() {
   local __shell=${1:-bash} __i=0 __words="" __name __prog=${SK_PROG:-shellkit}
+  local __cases="" __opts=""
   case "$__shell" in
     bash | zsh) ;;
     *)
@@ -138,28 +176,66 @@ cli_completion_script() {
     __words="$__words $__name"
     __i=$((__i + 1))
   done
+  # 命令级选项：生成时从各命令的 usage 提取，case 分支静态展开进补全脚本，
+  # 运行时零解析开销。bash 与 zsh 的数组语法不同，case 分支两套格式。
+  __i=0
+  while [ "$__i" -lt "${#SK_CLI_NAMES[@]}" ]; do
+    __name=${SK_CLI_NAMES[$__i]}
+    __opts=$(_sk_cli_opts_of "${SK_CLI_USAGES[$__i]}")
+    __cases="${__cases}    $__name) __opts=\"$__opts\" ;;"$'\n'
+    __i=$((__i + 1))
+  done
   if [ "$__shell" = "bash" ]; then
     cat <<EOF
 # $__prog completion for bash
-# 由 cli_completion_script 生成；新增子命令后重新生成即可。
-# 下面两行的美元符号在源码里是转义过的：heredoc 不转义就会在生成时把数组和命令替换掉。
+# 由 cli_completion_script 生成；新增子命令或改 usage 后重新生成即可。
+# 下面的美元符号在源码里是转义过的：heredoc 不转义就会在生成时把数组和命令替换掉。
 _${__prog}_completions() {
-  local __cur
+  local __cur __cmd __opts=""
   __cur="\${COMP_WORDS[COMP_CWORD]}"
-  COMPREPLY=(\$(compgen -W "$__words" -- "\$__cur"))
+  # 第一层补命令名；第二层起补该命令 usage 里的选项（只补 - 开头的词，
+  # 位置参数不补 —— bash 3.2 没有 compopt，回落不了文件补全）。
+  if [ "\$COMP_CWORD" -le 1 ]; then
+    COMPREPLY=(\$(compgen -W "$__words" -- "\$__cur"))
+    return 0
+  fi
+  __cmd="\${COMP_WORDS[1]}"
+  case "\$__cmd" in
+${__cases}  esac
+  case "\$__cur" in
+    -*) COMPREPLY=(\$(compgen -W "\$__opts --help" -- "\$__cur")) ;;
+    *) COMPREPLY=() ;;
+  esac
   return 0
 }
 complete -F _${__prog}_completions $__prog
 EOF
   else
+    __i=0
+    __cases=""
+    while [ "$__i" -lt "${#SK_CLI_NAMES[@]}" ]; do
+      __name=${SK_CLI_NAMES[$__i]}
+      __opts=$(_sk_cli_opts_of "${SK_CLI_USAGES[$__i]}")
+      # zsh 侧 case 分支是数组赋值（与 bash 的字符串赋值分开生成）
+      __cases="${__cases}    $__name) __opts=( $__opts ) ;;"$'\n'
+      __i=$((__i + 1))
+    done
     cat <<EOF
 #compdef $__prog
 # $__prog completion for zsh
-# 由 cli_completion_script 生成；新增子命令后重新生成即可。
+# 由 cli_completion_script 生成；新增子命令或改 usage 后重新生成即可。
 _${__prog}() {
-  local -a __commands
+  local -a __commands __opts
   __commands=($__words)
-  _describe 'command' __commands
+  if (( CURRENT == 2 )); then
+    _describe 'command' __commands
+    return
+  fi
+  __opts=()
+  case "\${words[2]}" in
+${__cases}  esac
+  __opts+=(--help)
+  _describe 'option' __opts
 }
 compdef _${__prog} $__prog
 EOF
@@ -191,6 +267,7 @@ _sk_suggest() {
 # @exitcode 2 用法错（没有命令、选项不认识、命令不存在）
 # @exitcode 1 命令有 handler 但没实现
 # @exitcode 其他 命令自身的退出码
+# @stability stable
 cli_run() {
   local __name="" __fn="" __rc=0 __depth=""
   while [ "$#" -gt 0 ]; do
@@ -288,6 +365,7 @@ SK_OPTS_LEFT=()
 
 # cli_opt_init —— 清空选项注册表。不接受参数；变量默认值请自己先赋好
 # @exitcode 0 总是成功（清空上一轮的选项状态）
+# @stability experimental
 cli_opt_init() {
   SK_OPT_VARS=()
   SK_OPT_LONGS=()
@@ -301,6 +379,7 @@ cli_opt_init() {
 #   VAR 是「选项值要写进的变量名」，不能用库保留名（__ / _sk_ 前缀）。
 # @exitcode 0 注册成功
 # @exitcode 2 选项名非法，或变量名用了库保留名
+# @stability stable
 cli_opt() {
   local __var=${1:-} __long=${2:-} __short=${3:-} __arg=${4:-0}
   _sk_need_args "$#" 2 "cli_opt VAR LONG [SHORT] [TAKES_ARG]" || return $?
@@ -382,6 +461,7 @@ _sk_opt_set() {
 # cli_opts ARGS... —— 按 cli_opt 注册的规则解析子命令选项；剩余位置参数进 SK_OPTS_LEFT
 # @exitcode 0 解析成功（剩余位置参数在 SK_OPTS_LEFT）
 # @exitcode 2 选项不认识或缺值
+# @stability stable
 cli_opts() {
   local __idx="" __opt=""
   SK_OPTS_LEFT=()

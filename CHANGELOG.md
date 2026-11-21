@@ -15,6 +15,9 @@
   stale 灌入 + 后台补查被拉起、刷新锁在不重复起、TTL=0 仍同步阻塞
 
 ### 变更
+- **vendor/shellkit 全量同步 0.17.0 → 1.5.0**（上游 yi-nology/shellkit@6945a4d = tag v1.5.0）：
+  跨了 8 个版本，副本新增 4 个模块（archive / git / proc / vendor）与 POSIX 子集；
+  `vendor/shellkit.upstream` 同步点更新到 v1.5.0 的提交
 - **vendor/shellkit 全量同步 0.16.0 → 0.17.0**（上游 yi-nology/shellkit@609b1c1，
   含 registry 内存化、fs.sh 所有权清单、CLI --force/--json、i18n locale 批次）；
   新增 `vendor/shellkit.upstream` 钉扎同步点，**CI 新增 vendor 一致性 job（L2）**：

@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: shellkit\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-12 16:29+0800\n"
+"POT-Creation-Date: 2026-11-21 09:00+0800\n"
 "PO-Revision-Date: 2026-11-08 00:00+0800\n"
 "Last-Translator: shellkit contributors\n"
 "Language-Team: shellkit contributors\n"
@@ -13,6 +13,66 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "a path with a different type existed at the destination"
+msgstr "目標目錄上存在類型不同的路徑"
+
+msgid "archive not found"
+msgstr "封存檔案不存在"
+
+msgid "cannot recognize the archive format"
+msgstr "認不出封存格式"
+
+msgid "cannot create a temporary file"
+msgstr "無法建立暫存檔"
+
+msgid "the decompressor for this archive format is not available"
+msgstr "該封存格式需要的解壓器不可用"
+
+msgid "cannot list the archive"
+msgstr "無法列出封存內容"
+
+msgid "the archive is truncated or has trailing data"
+msgstr "封存檔案已被截斷，或尾部有其他資料"
+
+msgid "the checksum does not match"
+msgstr "校驗和不符"
+
+msgid "the destination is a symlink"
+msgstr "目標目錄是符號連結"
+
+msgid "the destination is not a directory"
+msgstr "目標目錄不是目錄"
+
+msgid "cannot create a temporary directory"
+msgstr "無法建立暫存目錄"
+
+msgid "the archive contains unsafe paths and was not extracted"
+msgstr "封存含不安全的路徑，已拒絕解包"
+
+msgid "the archive contains unsafe symlinks and was not extracted"
+msgstr "封存含不安全的軟連結，已拒絕解包"
+
+msgid "unzip is required to extract zip archives"
+msgstr "解 zip 封存需要 unzip"
+
+msgid "cannot extract the archive"
+msgstr "無法解包該封存"
+
+msgid "the extracted files contain a symlink that escapes the destination"
+msgstr "解出來的檔案裡有逃逸目標目錄的軟鏈"
+
+msgid "the old destination could not be restored, it is left at"
+msgstr "舊的目標目錄沒能放回去，留在"
+
+msgid "cannot move the extracted files into the destination"
+msgstr "無法把解包出來的檔案搬進目標目錄"
+
+msgid "the destination permissions could not be restored"
+msgstr "目標目錄的權限沒能還原"
+
+msgid "cannot create the destination directory"
+msgstr "無法建立目標目錄"
 
 msgid "invalid command name"
 msgstr "非法的指令名稱"
@@ -101,6 +161,9 @@ msgstr "設定值只能是單行"
 msgid "configuration file is not initialized"
 msgstr "設定檔尚未初始化"
 
+msgid "failed to write the file"
+msgstr "寫檔案失敗"
+
 msgid "invalid exit code"
 msgstr "非法的退出碼"
 
@@ -118,6 +181,14 @@ msgstr "來源檔案不存在"
 
 msgid "invalid keep count"
 msgstr "非法的保留份數"
+
+msgid "the ownership manifest version is unreadable; entries were ignored"
+msgstr "所有權清單的版本讀不懂，條目已忽略"
+
+msgid ""
+"the ownership manifest version is newer than this build understands; entries "
+"were ignored"
+msgstr "所有權清單的版本比本建置更新，條目已忽略"
 
 msgid "the ownership manifest is damaged; entries were ignored"
 msgstr "所有權清單已損壞；部分條目被忽略"
@@ -145,6 +216,60 @@ msgstr "拒絕覆蓋非符號連結檔案"
 
 msgid "refusing to use a symlinked temporary directory"
 msgstr "拒絕使用符號連結指向的暫存目錄"
+
+msgid "the repository path is required"
+msgstr "倉庫路徑是必須的"
+
+msgid "target directory does not exist"
+msgstr "目標目錄不存在"
+
+msgid "not a git repository"
+msgstr "不是 git 倉庫"
+
+msgid "the default branch is ambiguous; several remote branches exist"
+msgstr "預設分支不明確：存在多個遠端分支"
+
+msgid "the default branch cannot be resolved"
+msgstr "解析不出預設分支"
+
+msgid "cannot read the repository status"
+msgstr "讀不出倉庫狀態"
+
+msgid "no tag found"
+msgstr "找不到 tag"
+
+msgid "the branch name is required"
+msgstr "分支名是必須的"
+
+msgid "the repository has uncommitted changes"
+msgstr "倉庫有未提交的改動"
+
+msgid "the remote branch does not exist"
+msgstr "遠端分支不存在"
+
+msgid "the working tree is in a detached HEAD state"
+msgstr "工作樹處於分離 HEAD 狀態"
+
+msgid "the working tree is on another branch"
+msgstr "工作樹在另一個分支上"
+
+msgid "the branch cannot fast-forward; local commits would be lost"
+msgstr "分支不能快進：會丟掉本地提交"
+
+msgid "the target reference is required"
+msgstr "目標引用是必須的"
+
+msgid "refusing to write through a symlink"
+msgstr "拒絕順著符號連結寫入"
+
+msgid "cannot resolve the target directory"
+msgstr "解析目標目錄失敗"
+
+msgid "the worktree path must be outside the repository"
+msgstr "工作樹路徑必須在倉庫之外"
+
+msgid "the branch already exists; the start point must be omitted"
+msgstr "分支已存在，不能再指定起點"
 
 msgid "URL is required"
 msgstr "必須提供 URL"
@@ -227,6 +352,12 @@ msgstr "下載失敗"
 msgid "curl is required for HTTP probing"
 msgstr "HTTP 探測需要 curl"
 
+msgid "a newer version is available"
+msgstr "有新版本可用"
+
+msgid "run shellkit update"
+msgstr "執行 shellkit update"
+
 msgid "no supported package manager found"
 msgstr "找不到支援的套件管理器"
 
@@ -241,6 +372,45 @@ msgstr "無法取得 sudo 權限"
 
 msgid "Unsupported package manager"
 msgstr "不支援的套件管理器"
+
+msgid "refusing to use a symlinked runtime directory"
+msgstr "拒絕使用符號連結指向的執行時目錄"
+
+msgid "cannot create the runtime directory"
+msgstr "建不出執行時目錄"
+
+msgid "invalid process name"
+msgstr "進程名非法"
+
+msgid "the process is already running"
+msgstr "進程已經在跑"
+
+msgid "the process group is unavailable; only the main process can be stopped"
+msgstr "進程組不可用：只能停主進程"
+
+msgid "the process exited immediately"
+msgstr "進程立刻退出了"
+
+msgid "cannot stop the process"
+msgstr "停不掉這個進程"
+
+msgid "invalid interval"
+msgstr "間隔非法"
+
+msgid "invalid backoff"
+msgstr "退避上限非法"
+
+msgid "invalid restart limit"
+msgstr "重啟次數上限非法"
+
+msgid "waiting before the next restart"
+msgstr "下次重啟前等待"
+
+msgid "the watchdog could not start the process"
+msgstr "看門狗拉不起進程"
+
+msgid "the watchdog gave up after too many failed restarts"
+msgstr "看門狗連續重啟失敗太多次，放棄"
 
 msgid "Non-interactive mode requires a default value"
 msgstr "非互動模式必須有預設值"
@@ -269,6 +439,15 @@ msgstr "預設"
 msgid "invalid choice"
 msgstr "無效的選擇"
 
+msgid "invalid count"
+msgstr "候選項總數非法"
+
+msgid "default value is not a valid selection"
+msgstr "預設選區不是合法的選區"
+
+msgid "invalid selection"
+msgstr "選區非法"
+
 msgid "circular dependency detected"
 msgstr "檢測到循環依賴"
 
@@ -281,8 +460,14 @@ msgstr "用法: retry 次數 命令..."
 msgid "invalid retry count"
 msgstr "非法的重試次數"
 
+msgid "attempt timed out, retrying"
+msgstr "本次嘗試逾時，正在重試"
+
 msgid "attempt failed, retrying"
 msgstr "本次嘗試失敗，正在重試"
+
+msgid "giving up after retries (timed out)"
+msgstr "重試次數用盡（逾時）"
 
 msgid "giving up after retries"
 msgstr "重試次數用盡"
@@ -307,9 +492,6 @@ msgstr "非法的逾時值"
 
 msgid "run_concurrent requires a command"
 msgstr "run_concurrent 需要一條命令"
-
-msgid "cannot create a temporary directory"
-msgstr "無法建立暫存目錄"
 
 msgid "timeout command not found, running without a timeout"
 msgstr "找不到 timeout 命令，將不設逾時執行"
@@ -401,6 +583,9 @@ msgstr "路徑必須是絕對路徑"
 msgid "value not in allowed set"
 msgstr "值不在允許的集合中"
 
+msgid "the vendor directory must be inside the project directory"
+msgstr "庫副本目錄必須在工程目錄之內"
+
 msgid "the library is only partially loaded"
 msgstr "程式庫只載入了一部分"
 
@@ -440,8 +625,8 @@ msgstr "重新產生 API 參考"
 msgid "generate man pages"
 msgstr "產生 man 手册頁"
 
-msgid "print a shell completion script"
-msgstr "輸出 shell 補全腳本"
+msgid "print or install a shell completion script"
+msgstr "列印或安裝 shell 補全腳本"
 
 msgid "installation"
 msgstr "安裝"
@@ -464,11 +649,71 @@ msgstr "把 AI skill 裝進 AI 客戶端"
 msgid "usage"
 msgstr "用法"
 
+msgid "skipped a path outside the install directory"
+msgstr "跳過了安裝目錄之外的路徑："
+
+msgid "refusing to remove through a symlink"
+msgstr "拒絕順著符號連結刪除"
+
 msgid "the target is a symlink, left alone"
 msgstr "目標是符號連結，保持原樣"
 
+msgid "not a regular file, left alone"
+msgstr "不是普通檔案，保留不動"
+
 msgid "modified locally, left alone"
 msgstr "本地已修改，保持原樣"
+
+msgid "cannot stage the file to keep"
+msgstr "無法暫存需要保留的檔案"
+
+msgid "no ownership baseline, left alone (use --force to overwrite)"
+msgstr "沒有所有權基線，原樣保留（要覆蓋請用 --force）"
+
+msgid "the staged copy of a kept file is missing"
+msgstr "需要保留的檔案的暫存副本不見了"
+
+msgid "cannot restore the file kept for the user"
+msgstr "無法把為使用者保留的檔案放回去"
+
+msgid "the restored file does not match the kept copy"
+msgstr "放回去的檔案與暫存副本內容不一致"
+
+msgid "both copies are broken, nothing was removed, reinstall shellkit"
+msgstr "兩份副本都不完整；什麼都沒刪，請重裝 shellkit"
+
+msgid "the vendored library is at a different location"
+msgstr "庫副本在別的位置"
+
+msgid "point shellkit at it instead of creating a second copy"
+msgstr "把 shellkit 指過去，而不是再建一份"
+
+msgid "this sync introduces a name collision with the library"
+msgstr "這次同步引入了與庫同名的函式"
+
+msgid "the project defines it at"
+msgstr "工程側定義於"
+
+msgid "the library defines it at"
+msgstr "庫側定義於"
+
+msgid ""
+"whichever is sourced last wins; rename the project function, or re-run with "
+"--allow-shadow to sync anyway"
+msgstr ""
+"誰後被 source 誰生效；請把工程裡的那個改名，或加 --allow-shadow 強行同步"
+
+msgid "name collision with the library, allowed by --allow-shadow"
+msgstr "與庫同名（已用 --allow-shadow 放行）"
+
+msgid "the project defines a function with the same name as the library"
+msgstr "工程裡定義了與庫同名的函式"
+
+msgid "whichever is sourced last wins"
+msgstr "誰後被 source 誰生效"
+
+msgid "refusing to write outside the project directory"
+msgstr "拒絕寫到工程目錄之外"
 
 msgid "syncing"
 msgstr "正在同步"
@@ -591,8 +836,8 @@ msgstr "下一步"
 msgid "the upgrade journal is damaged; entries were ignored"
 msgstr "升級日誌已損壞；部分條目被忽略"
 
-msgid "target directory does not exist"
-msgstr "目標目錄不存在"
+msgid "--diff requires --check"
+msgstr "--diff 必須與 --check 一起用"
 
 msgid "it does not look like a shellkit-generated project"
 msgstr "看起來不是 shellkit 產生的工程"
@@ -602,9 +847,6 @@ msgstr "manifest 裡沒有記錄工程名"
 
 msgid "the project name in the manifest is not a valid name"
 msgstr "manifest 裡的工程名不是合法名字"
-
-msgid "cannot resolve the target directory"
-msgstr "解析目標目錄失敗"
 
 msgid "upgrading"
 msgstr "正在升級"
@@ -616,9 +858,6 @@ msgid ""
 "the manifest predates the fingerprint baseline; files that cannot be "
 "verified are left alone"
 msgstr "清單早於指紋基線；無法核對的檔案保持原樣"
-
-msgid "refusing to write outside the project directory"
-msgstr "拒絕寫到工程目錄之外"
 
 msgid "the target path is blocked by a file"
 msgstr "目標的父路徑是個檔案，建不出來"
@@ -647,9 +886,6 @@ msgstr "將新增"
 msgid "would update"
 msgstr "將更新"
 
-msgid "failed to write the file"
-msgstr "寫檔案失敗"
-
 msgid "added"
 msgstr "已新增"
 
@@ -664,6 +900,21 @@ msgstr "同步程式庫副本失敗"
 
 msgid "upgrade finished"
 msgstr "升級完成"
+
+msgid "HOME is not set; cannot install completion"
+msgstr "沒有設定 HOME，無法安裝補全"
+
+msgid "invalid program name"
+msgstr "非法的程式名"
+
+msgid "cannot write the completion file"
+msgstr "無法寫入補全檔案"
+
+msgid "restart your shell or source that file to activate completion"
+msgstr "重新啟動 shell 或 source 該檔案以啟用補全"
+
+msgid "add its directory to fpath and run compinit to activate completion"
+msgstr "把所在目錄加入 fpath 並執行 compinit 以啟用補全"
 
 msgid "the library could not be loaded"
 msgstr "程式庫無法載入"
@@ -719,8 +970,14 @@ msgstr "vendor 副本已漂移"
 msgid "the vendored library path is not a directory"
 msgstr "vendor 程式庫路徑不是目錄"
 
+msgid "the vendored library path is invalid"
+msgstr "庫副本路徑非法"
+
 msgid "vendor copy matches the bundled library"
 msgstr "vendor 副本與內建程式庫一致"
+
+msgid "point shellkit at it"
+msgstr "把 shellkit 指過去"
 
 msgid "no vendored library found"
 msgstr "未找到 vendor 程式庫"
@@ -782,6 +1039,14 @@ msgstr "專案內的程式庫副本已是最新"
 msgid "refusing to overwrite a directory that is not a shellkit vendor"
 msgstr "拒絕覆蓋不是 shellkit 副本的目錄"
 
+msgid "the vendored library was not updated"
+msgstr "vendored 庫沒有更新"
+
+msgid ""
+"files without an ownership baseline are kept; re-run with --force to "
+"overwrite them"
+msgstr "沒有所有權基線的檔案被保留；確認要覆蓋請加 --force 重跑"
+
 msgid "load it from your scripts"
 msgstr "在腳本裡這樣載入"
 
@@ -839,20 +1104,32 @@ msgstr "接下來試試"
 msgid "where to read more"
 msgstr "再往下讀"
 
+msgid "remembered the client in"
+msgstr "用戶端已記入"
+
+msgid "the skill was not updated"
+msgstr "skill 沒有更新"
+
 msgid "the skill package is incomplete"
 msgstr "skill 包不完整"
 
 msgid "the target exists and is not a directory"
 msgstr "目標已存在且不是目錄"
 
-msgid "refusing to write through a symlink"
-msgstr "拒絕順著符號連結寫入"
+msgid "recovering the skill copy after an interrupted install"
+msgstr "恢復被打斷的 skill 安裝：正在從舊副本還原"
 
 msgid "the skill is up to date"
 msgstr "skill 已是最新"
 
-msgid "skipped a path outside the install directory"
-msgstr "跳過了安裝目錄之外的路徑："
+msgid "the staged skill copy failed verification"
+msgstr "階段目錄裡的 skill 副本校驗不過"
+
+msgid "the staged skill copy could not be committed"
+msgstr "階段目錄裡的 skill 副本無法提交"
+
+msgid "skill install failed mid-commit; the previous copy was restored"
+msgstr "skill 安裝在提交途中失敗；已恢復原來的副本"
 
 msgid ""
 "cannot verify which files were installed by shellkit; nothing was removed"
@@ -876,6 +1153,12 @@ msgstr "舊版本"
 msgid "not installed"
 msgstr "未安裝"
 
+msgid "discovered, not in the list yet"
+msgstr "發現的目錄（尚未登記）"
+
+msgid "install with"
+msgstr "用這條命令安裝"
+
 msgid ""
 "the client directory is a convention of each client; use --dir if it is wrong"
 msgstr "客戶端目錄是各家自己的約定；不對就用 --dir 指定"
@@ -883,8 +1166,14 @@ msgstr "客戶端目錄是各家自己的約定；不對就用 --dir 指定"
 msgid "installed the skill into"
 msgstr "已把 skill 裝進"
 
+msgid "the client could not be remembered; add it by hand to"
+msgstr "用戶端未能記入，請手動添加到"
+
 msgid "unknown AI client"
 msgstr "未知的 AI 客戶端"
+
+msgid "found a candidate directory"
+msgstr "發現候選目錄"
 
 msgid "no AI client directory found; use --dir"
 msgstr "沒找到 AI 客戶端目錄；用 --dir 指定"
@@ -922,14 +1211,47 @@ msgstr "這裡沒有安裝清單："
 msgid "nothing was removed, delete that directory by hand if you are sure"
 msgstr "沒有刪除任何東西；確認無誤請手動刪除該目錄"
 
+msgid "refusing to purge: not a shellkit install directory"
+msgstr "拒絕清理：這不是 shellkit 安裝目錄"
+
+msgid ""
+"legacy install without ownership fingerprints; every file listed in MANIFEST "
+"will be removed (--legacy)"
+msgstr "舊安裝沒有所有權指紋清單；MANIFEST 裡列出的檔案都會被刪除（--legacy）"
+
+msgid "refusing to remove a legacy install without ownership fingerprints"
+msgstr "拒絕卸載沒有所有權指紋清單的舊安裝"
+
+msgid ""
+"run install-self --force to adopt fingerprints (this can overwrite local "
+"edits), then uninstall; or rerun with --legacy to remove every file listed "
+"in the old manifest"
+msgstr ""
+"請先執行 install-self --force 採納指紋（會覆蓋本機修改），再卸載；或重新執行"
+"並加上 --legacy，依舊清單刪除所有列出的檔案"
+
+msgid ""
+"--legacy applies only to installs without ownership fingerprints; using the "
+"default ownership checks"
+msgstr "--legacy 只適用於沒有所有權指紋清單的安裝；這裡依預設的所有權判準處理"
+
 msgid "removing"
 msgstr "正在刪除："
 
 msgid "failed to remove"
 msgstr "刪除失敗："
 
+msgid "kept files that are not ours"
+msgstr "保留了不屬於我們的檔案"
+
+msgid "use --purge to remove them too"
+msgstr "要一併刪除請用 --purge"
+
 msgid "leftover files were kept"
 msgstr "保留了未清理的檔案："
+
+msgid "failed to write the ownership baseline"
+msgstr "寫所有權基線失敗"
 
 msgid "left the symlink alone, it points elsewhere"
 msgstr "未動該符號連結，它指向別處："
@@ -996,6 +1318,24 @@ msgstr "已開啟強制模式"
 
 msgid "finished"
 msgstr "完成"
+
+#~ msgid ""
+#~ "a path with a different type existed at the destination and was replaced"
+#~ msgstr "目標目錄上存在類型不同的路徑，已被替換"
+
+#~ msgid "some old files could not be moved back into the destination"
+#~ msgstr "部分舊檔案沒能搬回目標目錄"
+
+#~ msgid "cannot copy the extracted files into the destination"
+#~ msgstr "無法把解包出來的檔案搬進目標目錄"
+
+#~ msgid ""
+#~ "legacy install without ownership fingerprints; every listed file will be "
+#~ "removed"
+#~ msgstr "舊安裝沒有所有權指紋清單，清單裡列出的檔案會被全部刪除"
+
+#~ msgid "print a shell completion script"
+#~ msgstr "輸出 shell 補全腳本"
 
 #~ msgid "run without --check to update"
 #~ msgstr "去掉 --check 重跑即可更新"
