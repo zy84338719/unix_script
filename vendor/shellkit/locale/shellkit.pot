@@ -6,9 +6,9 @@
 #, fuzzy
 msgid ""
 msgstr ""
-"Project-Id-Version: shellkit 1.5.0\n"
+"Project-Id-Version: shellkit 1.8.0\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-21 04:24+0000\n"
+"POT-Creation-Date: 2026-11-23 03:02+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1276,6 +1276,21 @@ msgid "current version"
 msgstr ""
 
 msgid "latest version"
+msgstr ""
+
+msgid "minisign is required to verify signatures"
+msgstr ""
+
+msgid "missing or unreachable signature"
+msgstr ""
+
+msgid "signature verification failed for SHA256SUMS (minisign)"
+msgstr ""
+
+msgid "signature verification failed for shellkit tarball (minisign)"
+msgstr ""
+
+msgid "signature verified"
 msgstr ""
 
 msgid "no checksum for this release"
