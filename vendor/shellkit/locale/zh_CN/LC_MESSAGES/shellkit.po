@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: shellkit\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-21 22:04+0800\n"
+"POT-Creation-Date: 2026-12-14 16:33+0800\n"
 "PO-Revision-Date: 2026-11-08 00:00+0800\n"
 "Last-Translator: shellkit contributors\n"
 "Language-Team: shellkit contributors\n"
@@ -161,6 +161,9 @@ msgstr "配置值只能是单行"
 msgid "configuration file is not initialized"
 msgstr "配置文件尚未初始化"
 
+msgid "configuration file is not writable"
+msgstr "配置文件不可写"
+
 msgid "failed to write the file"
 msgstr "写文件失败"
 
@@ -310,6 +313,12 @@ msgstr "未找到 JSON 路径"
 msgid "invalid lock name"
 msgstr "非法的锁名"
 
+msgid "lock directory cannot be created"
+msgstr "锁目录无法创建"
+
+msgid "lock directory is not writable"
+msgstr "锁目录不可写"
+
 msgid "removing stale lock"
 msgstr "回收残留锁"
 
@@ -379,6 +388,11 @@ msgstr "拒绝使用符号链接指向的运行时目录"
 msgid "cannot create the runtime directory"
 msgstr "建不出运行时目录"
 
+msgid ""
+"refusing to use an unsafe runtime directory (must be owned by the current "
+"user and not writable by other users)"
+msgstr "拒绝使用不安全的运行时目录（必须属于当前用户，且组和其他用户不可写）"
+
 msgid "invalid process name"
 msgstr "进程名非法"
 
@@ -388,8 +402,17 @@ msgstr "进程已经在跑"
 msgid "the process group is unavailable; only the main process can be stopped"
 msgstr "进程组不可用：只能停主进程"
 
+msgid "cannot record the process start time; the pid is the only identity"
+msgstr "无法记录进程启动标识：只能凭 pid 识别"
+
 msgid "the process exited immediately"
 msgstr "进程立刻退出了"
+
+msgid "the pid file does not contain a valid pid; removing it"
+msgstr "pid 文件里不是合法 pid，已删除"
+
+msgid "the recorded pid now belongs to another process; not stopping it"
+msgstr "记录的 pid 现在属于另一个进程，不再停止它"
 
 msgid "cannot stop the process"
 msgstr "停不掉这个进程"
@@ -1333,6 +1356,9 @@ msgstr "已开启强制模式"
 
 msgid "finished"
 msgstr "完成"
+
+#~ msgid "did you mean"
+#~ msgstr "你是想写"
 
 #~ msgid ""
 #~ "a path with a different type existed at the destination and was replaced"

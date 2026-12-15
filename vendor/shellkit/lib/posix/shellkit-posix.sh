@@ -1,5 +1,11 @@
 #!/bin/sh
 #
+# shellcheck disable=SC2034
+#
+# SC2034（变量在本文件里只写不读）在这里是**合法**的：SK_ERRMSG 与
+# SK_VALIDATE_ERR 是**公开变量** —— 调用方在退出前读它们（与主库同名同义）。
+# 这个 disable 放在文件开头 ⇒ 对整个文件生效；放在中间只对下一条命令生效。
+#
 # shellkit 的 POSIX 子集：设备侧（busybox ash / dash / POSIX sh）能用的一小撮。
 #
 # 为什么单独一份：主库的基线是 Bash 3.2+，内部用了数组等 bash 专有语法
@@ -28,6 +34,12 @@
 
 # 最近一次 log_error 的内容，供调用方在退出前读取（与主库同名同义）
 SK_ERRMSG=""
+
+# ---- 校验层 ----
+
+# 调用方读取最近一次校验失败原因（与主库同名同义）
+# shellcheck disable=SC2034
+SK_VALIDATE_ERR=""
 
 # ---- 日志（stdout 只给数据，日志一律 stderr）----
 
@@ -152,54 +164,99 @@ die() {
 # ---- 清理栈 ----
 
 _SK_POSIX_TRAP_CMDS=""
+_SK_POSIX_TRAP_N=0
 
 # trap_push COMMAND [ARG...] —— 登记一条退出时要执行的命令（后进先出）
 #
-# 与主库同一口径：存**整条命令**（主库存 "$*"）。曾只存 "$1" ⇒
-# `trap_push rm -rf /tmp/x` 只登记了 "rm"，参数全丢 ⇒ 退出时执行的是错的命令。
+# 与主库同一口径：存**整条命令**（主库存 "$*"）；栈顶是**最近登记**的那条。
 trap_push() {
-  if [ "$#" -lt 1 ] || [ -z "$1" ]; then
+  if [ "$#" -lt 1 ]; then
     log_error "trap_push requires a command"
     return 2
   fi
-  _SK_POSIX_TRAP_CMDS="$*
+  if [ "$_SK_POSIX_TRAP_N" -eq 0 ]; then
+    _SK_POSIX_TRAP_CMDS="$*"
+  else
+    _SK_POSIX_TRAP_CMDS="$*
 $_SK_POSIX_TRAP_CMDS"
+  fi
+  _SK_POSIX_TRAP_N=$((_SK_POSIX_TRAP_N + 1))
   return 0
 }
 
-# _sk_posix_trap_forget COMMAND —— 从清理栈里摘掉一条命令
-#
-# 为什么需要：清理栈是「后进先出」的字符串拼接，**没有摘除能力**。
-# 于是「手动释放了锁」这件事没法告诉清理栈 ⇒ 退出时清理栈照样会跑
-# 那条 release ⇒ 而此时锁可能已经被**别人**拿到了 ⇒ 清理栈把别人持有的
-# 锁删掉 ⇒ 互斥静默失效（#171）。
-#
-# 只摘除**整行完全相同**的那一条；栈里可能有同名命令的多次登记，
-# 摘一次对应一次释放。
+# trap_pop —— 丢弃最近注册的一个动作（不执行）
+trap_pop() {
+  if [ "$_SK_POSIX_TRAP_N" -gt 0 ]; then
+    _SK_POSIX_TRAP_N=$((_SK_POSIX_TRAP_N - 1))
+    if [ "$_SK_POSIX_TRAP_N" -eq 0 ]; then
+      _SK_POSIX_TRAP_CMDS=""
+    else
+      _SK_POSIX_TRAP_CMDS=$(printf '%s\n' "$_SK_POSIX_TRAP_CMDS" | sed -n '2,$p')
+    fi
+  fi
+  return 0
+}
+
+# trap_list —— 逐行输出已注册的动作（调试用；0 是最早登记的那条，与主库一致）
+trap_list() {
+  if [ "$_SK_POSIX_TRAP_N" -gt 0 ]; then
+    printf '%s\n' "$_SK_POSIX_TRAP_CMDS" |
+      awk '{ lines[NR] = $0 } END { for (i = NR; i >= 1; i--) printf "%d %s\n", NR - i, lines[i] }'
+  fi
+  return 0
+}
+
+# trap_cleanup —— 逆序（最近登记的先跑）执行全部清理动作；幂等；单个失败不中断其余
+trap_cleanup() {
+  if [ "${_SK_POSIX_TRAP_RUNNING:-0}" = "1" ]; then
+    return 0
+  fi
+  _SK_POSIX_TRAP_RUNNING=1
+  while [ "$_SK_POSIX_TRAP_N" -gt 0 ]; do
+    _sp_tc_cmd=$(printf '%s\n' "$_SK_POSIX_TRAP_CMDS" | sed -n '1p')
+    _SK_POSIX_TRAP_N=$((_SK_POSIX_TRAP_N - 1))
+    if [ "$_SK_POSIX_TRAP_N" -eq 0 ]; then
+      _SK_POSIX_TRAP_CMDS=""
+    else
+      _SK_POSIX_TRAP_CMDS=$(printf '%s\n' "$_SK_POSIX_TRAP_CMDS" | sed -n '2,$p')
+    fi
+    if [ -n "$_sp_tc_cmd" ]; then
+      if ! eval "$_sp_tc_cmd"; then
+        log_warn "cleanup step failed: $_sp_tc_cmd"
+      fi
+    fi
+  done
+  _SK_POSIX_TRAP_RUNNING=0
+  return 0
+}
+
+# _sk_posix_trap_forget COMMAND —— 从清理栈里摘掉一条命令（只摘整行完全相同的第一条）
 _sk_posix_trap_forget() {
   if [ "$#" -lt 1 ] || [ -z "$1" ]; then
     return 2
   fi
   _sp_tf_target=$1
   _sp_tf_kept=""
+  _sp_tf_kn=0
+  _sp_tf_removed=0
   _sp_tf_rest=$_SK_POSIX_TRAP_CMDS
-  while [ -n "$_sp_tf_rest" ]; do
+  while [ "$_sp_tf_kn" -lt "$_SK_POSIX_TRAP_N" ]; do
     _sp_tf_line=$(printf '%s\n' "$_sp_tf_rest" | sed -n '1p')
-    if [ "$_sp_tf_line" = "$_sp_tf_rest" ]; then
-      _sp_tf_rest=""
+    _sp_tf_rest=$(printf '%s\n' "$_sp_tf_rest" | sed -n '2,$p')
+    if [ "$_sp_tf_removed" -eq 0 ] && [ "$_sp_tf_line" = "$_sp_tf_target" ]; then
+      _sp_tf_removed=1
+      continue
+    fi
+    if [ "$_sp_tf_kn" -eq 0 ]; then
+      _sp_tf_kept=$_sp_tf_line
     else
-      _sp_tf_rest=$(printf '%s\n' "$_sp_tf_rest" | sed -n '2,\$p')
-    fi
-    if [ "$_sp_tf_line" != "$_sp_tf_target" ]; then
-      if [ -z "$_sp_tf_kept" ]; then
-        _sp_tf_kept=$_sp_tf_line
-      else
-        _sp_tf_kept="$_sp_tf_kept
+      _sp_tf_kept="$_sp_tf_kept
 $_sp_tf_line"
-      fi
     fi
+    _sp_tf_kn=$((_sp_tf_kn + 1))
   done
   _SK_POSIX_TRAP_CMDS=$_sp_tf_kept
+  _SK_POSIX_TRAP_N=$_sp_tf_kn
   return 0
 }
 
@@ -207,9 +264,7 @@ $_sp_tf_line"
 _sk_posix_trap_run() {
   _sp_trap_status=$?
   trap - 0 1 2 15
-  if [ -n "$_SK_POSIX_TRAP_CMDS" ]; then
-    eval "$_SK_POSIX_TRAP_CMDS"
-  fi
+  trap_cleanup
   exit "$_sp_trap_status"
 }
 
@@ -373,6 +428,777 @@ fs_ensure_file() {
   return 0
 }
 
+# _sk_posix_fs_mode FILE —— 文件的权限位（八进制，如 644）；取不到就返回 1
+#
+# 与主库 _sk_fs_mode 同一口径：先试 BSD 的 stat -f，再试 GNU 的 stat -c；
+# 输出不是八进制就当没取到（别把垃圾当权限用）。
+_sk_posix_fs_mode() {
+  _sp_fm_f=$1
+  _sp_fm_m=""
+  if [ -z "$_sp_fm_f" ]; then
+    return 1
+  fi
+  if ! _sp_fm_m=$(stat -f '%Lp' "$_sp_fm_f" 2>/dev/null); then
+    if ! _sp_fm_m=$(stat -c '%a' "$_sp_fm_f" 2>/dev/null); then
+      return 1
+    fi
+  fi
+  case "$_sp_fm_m" in
+    '' | *[!0-7]*) return 1 ;;
+  esac
+  printf '%s' "$_sp_fm_m"
+  return 0
+}
+
+# _sk_posix_fs_has_newline TEXT —— 文本里有没有换行（与主库 _sk_fs_has_newline 同口径）
+_sk_posix_fs_has_newline() {
+  if [ "$(printf '%s' "$1" | wc -l)" -ne 0 ]; then
+    return 0
+  fi
+  return 1
+}
+
+# _sk_posix_fs_new_tmp FILE —— 在同目录建临时文件；FILE 存在时连权限一起复制过来
+_sk_posix_fs_new_tmp() {
+  _sp_nt_file=$1
+  _sp_nt_tmp=$(mktemp "$_sp_nt_file.tmp.XXXXXX") || return 1
+  if [ -f "$_sp_nt_file" ]; then
+    if ! cp -p "$_sp_nt_file" "$_sp_nt_tmp"; then
+      rm -f "$_sp_nt_tmp"
+      return 1
+    fi
+  fi
+  printf '%s\n' "$_sp_nt_tmp"
+  return 0
+}
+
+# fs_atomic_write FILE CONTENT [MODE] —— 原子写文件
+#
+# 与主库同一口径：同目录落临时文件 → 写 → chmod → rename。
+# 不用 cp -f：它先 truncate 目标再写，写到一半被打断（断电、磁盘满、进程被杀）
+# 留下的是**半截文件**；rename 是原子的，失败要么什么都没发生、要么整体换新。
+# 权限：MODE 给什么就是什么（默认 600），覆盖已有文件也照样改。
+# 与主库的差别（有意为之，capabilities.tsv 里写明）：主库有 SHELLKIT_DRY_RUN
+# 干跑这一层，POSIX 子集没有。
+fs_atomic_write() {
+  if [ "$#" -lt 2 ]; then
+    log_error "Usage: fs_atomic_write FILE CONTENT [MODE]"
+    return 2
+  fi
+  _sp_aw_file=$1
+  _sp_aw_content=$2
+  _sp_aw_mode=${3:-600}
+  _sp_aw_dir=$(dirname "$_sp_aw_file") || return 1
+  fs_ensure_dir "$_sp_aw_dir" "" || return 1
+  _sp_aw_tmp=$(mktemp "$_sp_aw_file.tmp.XXXXXX") || return 1
+  if ! printf '%s' "$_sp_aw_content" >"$_sp_aw_tmp"; then
+    rm -f "$_sp_aw_tmp"
+    return 1
+  fi
+  chmod "$_sp_aw_mode" "$_sp_aw_tmp" 2>/dev/null || true
+  if ! mv -f "$_sp_aw_tmp" "$_sp_aw_file"; then
+    rm -f "$_sp_aw_tmp"
+    return 1
+  fi
+  return 0
+}
+
+# fs_atomic_copy SRC DST [MODE] —— 按字节把 SRC 复制到 DST；写法是原子的
+#
+# 与主库同一口径：源不存在报 "source file does not exist" 退 1；
+# 权限给了 MODE 就用它，不给时目标是既有的普通文件就保留它的权限，
+# 否则用源的权限（目标是符号链接时按源走 —— 这里替换的是链接本身）。
+fs_atomic_copy() {
+  if [ "$#" -lt 2 ]; then
+    log_error "Usage: fs_atomic_copy SRC DST [MODE]"
+    return 2
+  fi
+  _sp_ac_src=$1
+  _sp_ac_dst=$2
+  _sp_ac_mode=${3:-}
+  if [ ! -f "$_sp_ac_src" ]; then
+    log_error "source file does not exist: $_sp_ac_src"
+    return 1
+  fi
+  _sp_ac_dir=$(dirname "$_sp_ac_dst") || return 1
+  fs_ensure_dir "$_sp_ac_dir" "" || return 1
+  if [ -n "$_sp_ac_mode" ]; then
+    _sp_ac_perm=$_sp_ac_mode
+  elif [ -e "$_sp_ac_dst" ] && [ ! -L "$_sp_ac_dst" ]; then
+    _sp_ac_perm=$(_sk_posix_fs_mode "$_sp_ac_dst") || _sp_ac_perm=""
+  else
+    _sp_ac_perm=$(_sk_posix_fs_mode "$_sp_ac_src") || _sp_ac_perm=""
+  fi
+  _sp_ac_tmp=$(mktemp "$_sp_ac_dst.tmp.XXXXXX") || return 1
+  if ! cp -f "$_sp_ac_src" "$_sp_ac_tmp"; then
+    rm -f "$_sp_ac_tmp"
+    return 1
+  fi
+  if [ -n "$_sp_ac_perm" ]; then
+    chmod "$_sp_ac_perm" "$_sp_ac_tmp" 2>/dev/null || true
+  fi
+  if ! mv -f "$_sp_ac_tmp" "$_sp_ac_dst"; then
+    rm -f "$_sp_ac_tmp"
+    return 1
+  fi
+  return 0
+}
+
+# fs_ensure_line FILE LINE —— 整行精确匹配；不存在才追加。幂等。
+fs_ensure_line() {
+  if [ "$#" -lt 1 ]; then
+    log_error "Usage: fs_ensure_line FILE LINE"
+    return 2
+  fi
+  _sp_el_file=$1
+  _sp_el_line=${2:-}
+  if [ -z "$_sp_el_line" ]; then
+    log_error "line must not be empty"
+    return 2
+  fi
+  if _sk_posix_fs_has_newline "$_sp_el_line"; then
+    log_error "line must not contain a newline"
+    return 2
+  fi
+  if [ -f "$_sp_el_file" ]; then
+    # 用 ENVIRON 传值：awk -v 会对赋值做转义（\t -> TAB），含反斜杠的行就再也匹配不上自己
+    if WANT=$_sp_el_line awk '$0 == ENVIRON["WANT"] { found = 1 } END { exit found ? 0 : 1 }' "$_sp_el_file"; then
+      return 0
+    fi
+  fi
+  _sp_el_dir=$(dirname "$_sp_el_file") || return 1
+  fs_ensure_dir "$_sp_el_dir" "" || return 1
+  _sp_el_tmp=$(_sk_posix_fs_new_tmp "$_sp_el_file") || return 1
+  if [ -f "$_sp_el_file" ] && [ -n "$(tail -c 1 "$_sp_el_file" 2>/dev/null)" ]; then
+    printf '\n' >>"$_sp_el_tmp" || {
+      rm -f "$_sp_el_tmp"
+      return 1
+    }
+  fi
+  printf '%s\n' "$_sp_el_line" >>"$_sp_el_tmp" || {
+    rm -f "$_sp_el_tmp"
+    return 1
+  }
+  if ! mv -f "$_sp_el_tmp" "$_sp_el_file"; then
+    rm -f "$_sp_el_tmp"
+    return 1
+  fi
+  return 0
+}
+
+# fs_ensure_block FILE BEGIN END CONTENT —— 标记块内内容整体替换；没有就追加。幂等。
+fs_ensure_block() {
+  if [ "$#" -lt 3 ]; then
+    log_error "Usage: fs_ensure_block FILE BEGIN END [CONTENT]"
+    return 2
+  fi
+  _sp_eb_file=$1
+  _sp_eb_begin=$2
+  _sp_eb_end=$3
+  _sp_eb_content=${4:-}
+  if [ -z "$_sp_eb_begin" ] || [ -z "$_sp_eb_end" ]; then
+    log_error "block markers must not be empty"
+    return 2
+  fi
+  if [ "$_sp_eb_begin" = "$_sp_eb_end" ]; then
+    log_error "block markers must differ"
+    return 2
+  fi
+  if _sk_posix_fs_has_newline "$_sp_eb_begin$_sp_eb_end"; then
+    log_error "block markers must be single lines"
+    return 2
+  fi
+  _sp_eb_dir=$(dirname "$_sp_eb_file") || return 1
+  fs_ensure_dir "$_sp_eb_dir" "" || return 1
+  _sp_eb_tmp=$(_sk_posix_fs_new_tmp "$_sp_eb_file") || return 1
+  _sp_eb_cf=$(mktemp "$_sp_eb_file.content.XXXXXX") || {
+    rm -f "$_sp_eb_tmp"
+    return 1
+  }
+  if ! printf '%s' "$_sp_eb_content" >"$_sp_eb_cf"; then
+    rm -f "$_sp_eb_tmp" "$_sp_eb_cf"
+    return 1
+  fi
+  if [ -f "$_sp_eb_file" ]; then
+    _sp_eb_src=$_sp_eb_file
+  else
+    _sp_eb_src=/dev/null
+  fi
+
+  # 标记同样走 ENVIRON：awk -v 会把 \t 之类转义掉，标记就再也匹配不上文件里的原样文本
+  if ! B=$_sp_eb_begin E=$_sp_eb_end awk -v cf="$_sp_eb_cf" '
+    function emit(   line) {
+      if (!emitted && cf != "") {
+        while ((getline line < cf) > 0) print line
+        close(cf)
+        emitted = 1
+      }
+    }
+    BEGIN { inblk = 0; seen = 0; emitted = 0; b = ENVIRON["B"]; e = ENVIRON["E"] }
+    !inblk && !seen && $0 == b { inblk = 1; seen = 1; print; next }
+    inblk {
+      if ($0 == e) { emit(); print e; inblk = 0 }
+      next
+    }
+    { print }
+    END {
+      if (inblk) { emit(); print e }
+      if (!seen) { print b; emit(); print e }
+    }
+  ' "$_sp_eb_src" >"$_sp_eb_tmp"; then
+    rm -f "$_sp_eb_tmp" "$_sp_eb_cf"
+    return 1
+  fi
+  rm -f "$_sp_eb_cf"
+
+  if [ -f "$_sp_eb_file" ] && cmp -s "$_sp_eb_tmp" "$_sp_eb_file"; then
+    rm -f "$_sp_eb_tmp"
+    return 0
+  fi
+  if ! mv -f "$_sp_eb_tmp" "$_sp_eb_file"; then
+    rm -f "$_sp_eb_tmp"
+    return 1
+  fi
+  return 0
+}
+
+# fs_ensure_symlink TARGET LINK —— 已是正确链接则不动；否者替换（绝不覆盖普通文件）
+fs_ensure_symlink() {
+  if [ "$#" -lt 2 ]; then
+    log_error "Usage: fs_ensure_symlink TARGET LINK"
+    return 2
+  fi
+  _sp_es_target=$1
+  _sp_es_link=$2
+  if [ -z "$_sp_es_target" ] || [ -z "$_sp_es_link" ]; then
+    log_error "fs_ensure_symlink requires TARGET and LINK"
+    return 2
+  fi
+  _sp_es_dir=$(dirname "$_sp_es_link") || return 1
+  fs_ensure_dir "$_sp_es_dir" "" || return 1
+  if [ -L "$_sp_es_link" ]; then
+    _sp_es_cur=$(readlink "$_sp_es_link" 2>/dev/null || true)
+    if [ "$_sp_es_cur" = "$_sp_es_target" ]; then
+      return 0
+    fi
+    rm -f "$_sp_es_link" || return 1
+  elif [ -e "$_sp_es_link" ]; then
+    log_error "refusing to replace a non-symlink: $_sp_es_link"
+    return 1
+  fi
+  if ! ln -s "$_sp_es_target" "$_sp_es_link"; then
+    return 1
+  fi
+  return 0
+}
+
+# fs_tmpdir —— 确保临时目录存在并输出路径
+#
+# 与主库同一口径：目录名按 UID+进程号确定（同一进程内的 $(...) 子 shell 拿到
+# 的是同一个目录）；它不注册 trap，外部有 EXIT 需求请用 trap_push/trap_install。
+# 差别：POSIX 没有 $UID（那是 bash 的只读变量）⇒ 用 id -u 取同一个值。
+fs_tmpdir() {
+  if [ -n "${SK_TMPDIR:-}" ] && [ -d "${SK_TMPDIR}" ]; then
+    printf '%s\n' "$SK_TMPDIR"
+    return 0
+  fi
+  _sp_td_base=${TMPDIR:-/tmp}
+  _sp_td_base=${_sp_td_base%/}
+  _sp_td_uid=$(id -u 2>/dev/null) || _sp_td_uid=0
+  _sp_td_dir="$_sp_td_base/shellkit-$_sp_td_uid-$$"
+  if [ -L "$_sp_td_dir" ]; then
+    log_error "refusing to use a symlinked temporary directory: $_sp_td_dir"
+    return 1
+  fi
+  if [ ! -d "$_sp_td_dir" ]; then
+    (umask 077 && mkdir -p "$_sp_td_dir") || return 1
+  fi
+  SK_TMPDIR=$_sp_td_dir
+  export SK_TMPDIR
+  printf '%s\n' "$SK_TMPDIR"
+  return 0
+}
+
+# _sp_tmp_cleanup —— 清理 fs_tmp_init 建出来的临时目录（与主库 _sk_tmp_cleanup 同口径）
+_sp_tmp_cleanup() {
+  if [ -n "${SK_TMPDIR:-}" ] && [ -d "$SK_TMPDIR" ] && [ "${SHELLKIT_TMP_KEEP:-0}" != "1" ]; then
+    rm -rf "$SK_TMPDIR"
+  fi
+  return 0
+}
+
+# fs_tmp_init —— 在当前 shell 初始化临时目录，并把清理动作推进清理栈
+#
+# 与主库同一口径：SHELLKIT_TMP_KEEP=1 时保留现场（排查用）。
+# 清理栈本身的差异见 capabilities.tsv 的 trap_push / trap_install（POSIX sh 没有
+# 可靠的子 shell 判定 ⇒ 父进程登记的清理条目在子 shell 退出时仍会被执行）。
+fs_tmp_init() {
+  if ! fs_tmpdir >/dev/null; then
+    return 1
+  fi
+  trap_push '_sp_tmp_cleanup'
+  trap_install
+  return 0
+}
+
+# fs_backup FILE [KEEP] —— 产出 FILE.bak.YYYYmmddHHMMSS，按名升序保留最新 KEEP 份
+#
+# 与主库同一口径：同一秒里备份两次加 pid 与序号后缀防覆盖；落盘用「同目录
+# 临时文件 + rename」（不留半截备份去顶掉完好的旧备份）；cp -p 保留权限与
+# 时间戳；轮转时排除 *.tmp.??????（原子写的临时文件不是备份）。
+fs_backup() {
+  if [ "$#" -lt 1 ]; then
+    log_error "Usage: fs_backup FILE [KEEP]"
+    return 2
+  fi
+  _sp_fb_file=$1
+  _sp_fb_keep=${2:-3}
+  case "$_sp_fb_keep" in
+    '' | *[!0-9]*)
+      log_error "invalid keep count: $_sp_fb_keep"
+      return 2
+      ;;
+  esac
+  if [ ! -f "$_sp_fb_file" ]; then
+    return 0
+  fi
+  _sp_fb_stamp=$(date +%Y%m%d%H%M%S) || return 1
+  _sp_fb_bak="$_sp_fb_file.bak.$_sp_fb_stamp.$$"
+  _sp_fb_seq=0
+  while [ -e "$_sp_fb_bak" ]; do
+    _sp_fb_seq=$((_sp_fb_seq + 1))
+    _sp_fb_bak="$_sp_fb_file.bak.$_sp_fb_stamp.$$-$_sp_fb_seq"
+  done
+  _sp_fb_tmp=$(mktemp "$_sp_fb_bak.tmp.XXXXXX") || return 1
+  if ! cp -p "$_sp_fb_file" "$_sp_fb_tmp"; then
+    rm -f "$_sp_fb_tmp"
+    return 1
+  fi
+  if ! mv -f "$_sp_fb_tmp" "$_sp_fb_bak"; then
+    rm -f "$_sp_fb_tmp"
+    return 1
+  fi
+
+  _sp_fb_list=""
+  _sp_fb_total=0
+  for _sp_fb_x in "$_sp_fb_file".bak.*; do
+    case "$_sp_fb_x" in
+      *.tmp.??????) continue ;;
+    esac
+    if [ -e "$_sp_fb_x" ]; then
+      _sp_fb_list="$_sp_fb_list$_sp_fb_x
+"
+      _sp_fb_total=$((_sp_fb_total + 1))
+    fi
+  done
+  if [ "$_sp_fb_total" -gt "$_sp_fb_keep" ]; then
+    _sp_fb_n=$((_sp_fb_total - _sp_fb_keep))
+    # 按名升序（与主库 glob 展开同一 locale 排序口径），删掉最旧的 N 份。
+    # 不用 sort | while read：循环提前退会让 sort 吃到 SIGPIPE（pipefail 下误判）。
+    _sp_fb_sorted=$(printf '%s' "$_sp_fb_list" | LC_ALL=C sort) || return 1
+    _sp_fb_i=0
+    while [ "$_sp_fb_i" -lt "$_sp_fb_n" ]; do
+      _sp_fb_x=$(printf '%s\n' "$_sp_fb_sorted" | sed -n "$((_sp_fb_i + 1))p")
+      [ -n "$_sp_fb_x" ] && rm -f "$_sp_fb_x"
+      _sp_fb_i=$((_sp_fb_i + 1))
+    done
+  fi
+  return 0
+}
+
+# ---- 字符串 ----
+
+# _sp_is_name NAME —— 是否为合法 shell 变量名（与主库 _sk_is_name 同一口径）
+_sp_is_name() {
+  case "${1:-}" in
+    '' | [0-9]* | *[!A-Za-z0-9_]*) return 1 ;;
+  esac
+  return 0
+}
+
+# _sp_check_out_name NAME —— 撞上库的保留名返回 2（与主库同一份名单）
+#
+# 为什么设备侧也要这份名单：主库的 str_* 用 printf -v 写回变量，而 printf -v
+# 写的是「最近一层声明了该名字的作用域」⇒ 目标变量名一旦撞上出参链路上某个
+# 局部变量名，内容就静默写丢（不报错、不崩）。POSIX 没有作用域，但**同名同义**
+# 要求调用方在两侧看到同样的拒绝 ⇒ 这份名单逐字镜像。
+_sp_check_out_name() {
+  case "${1:-}" in
+    __ans | __answer | __arg | __buf | __choices | __confirm_ans | __count | \
+      __default | __hint | __i | __idx | __long | __msg | __n | __opt | \
+      __opt_var | __out | __parsed | __prompt | __rc | __s | __short | __start | \
+      __timeout | __tries | __v | __val | __var)
+      log_error "reserved variable name: ${1:-}"
+      return 2
+      ;;
+  esac
+  return 0
+}
+
+# _sp_ref_get NAME —— 读变量值（名字已校验，不会注入）
+_sp_ref_get() {
+  eval "printf '%s' \"\${$1-}\""
+}
+
+# _sp_set_var NAME VALUE —— 把 VALUE 写进 NAME（POSIX 的 printf -v 等价物）
+#
+# 为什么要 eval：POSIX sh 没有 printf -v。eval 里的 \$2 在**解析时**才展开
+# ⇒ 值是字面量，不会被二次解析（值里的 $、反引号、空格都安全）；
+# 引号包住右边 ⇒ 不受分词与通配展开影响。
+_sp_set_var() {
+  eval "$1=\"\$2\""
+}
+
+# _sp_tr_has_class —— 这个系统的 tr 认不认 POSIX 字符类（探一次，记住结果）
+#
+# 为什么要有这个探针：有些系统的 tr（**某些 busybox 构建**）不认 POSIX 字符类 ——
+# tr '[:upper:]' '[:lower:]' 会把方括号里的内容当成 8 个字面字符去映射，
+# 字母**原样不动** ⇒ 「转了但没转」，**静默失效**。
+# 设备侧更隐蔽：busybox ash 以 standalone 模式跑时用的是 **busybox 自带的 tr**
+# （不走 PATH）⇒ 同一份脚本在 Linux 上转得好好的，在设备上不动。
+_sp_tr_class=""
+
+# _sp_tr_has_class —— tr 认不认 POSIX 字符类（认返回 0）
+_sp_tr_has_class() {
+  if [ -z "$_sp_tr_class" ]; then
+    if [ "$(printf 'A' | tr '[:upper:]' '[:lower:]')" = "a" ]; then
+      _sp_tr_class=1
+    else
+      _sp_tr_class=0
+    fi
+  fi
+  [ "$_sp_tr_class" = "1" ]
+}
+
+# _sp_str_lower TEXT —— 转小写（与主库 _sk_str_lower 同一口径）
+_sp_str_lower() {
+  if _sp_tr_has_class; then
+    printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]'
+  else
+    # 故意用显式范围而不是字符类：这条分支存在的意义就是「这个 tr 不认字符类」
+    # shellcheck disable=SC2018,SC2019
+    printf '%s' "${1:-}" | tr 'A-Z' 'a-z'
+  fi
+}
+
+# _sp_str_upper TEXT —— 转大写（与主库 _sk_str_upper 同一口径）
+_sp_str_upper() {
+  if _sp_tr_has_class; then
+    printf '%s' "${1:-}" | tr '[:lower:]' '[:upper:]'
+  else
+    # 同上：这条分支就是给「不认字符类的 tr」用的
+    # shellcheck disable=SC2018,SC2019
+    printf '%s' "${1:-}" | tr 'a-z' 'A-Z'
+  fi
+}
+
+# str_trim VAR —— 去掉首尾空白，原地改写该变量
+str_trim() {
+  if [ "$#" -lt 1 ]; then
+    log_error "Usage: str_trim VAR"
+    return 2
+  fi
+  _sp_st_n=$1
+  _sp_is_name "$_sp_st_n" || return 2
+  _sp_check_out_name "$_sp_st_n" || return $?
+  _sp_st_v=$(_sp_ref_get "$_sp_st_n") || return $?
+  # 模式要整体加引号（与主库同一写法）：不引号的话内层展开会当模式去匹配。
+  # shellcheck disable=SC2295
+  _sp_st_v="${_sp_st_v#"${_sp_st_v%%[![:space:]]*}"}"
+  # shellcheck disable=SC2295
+  _sp_st_v="${_sp_st_v%"${_sp_st_v##*[![:space:]]}"}"
+  _sp_set_var "$_sp_st_n" "$_sp_st_v"
+}
+
+# str_lower VAR —— 转小写，原地改写该变量
+#
+# 与主库同一条管道（printf | tr）：命令替换会吃掉值尾部的换行 ——
+# 主库就是这样（**同义优先于修正**：修它要改主库的既有语义，另提一版）。
+str_lower() {
+  if [ "$#" -lt 1 ]; then
+    log_error "Usage: str_lower VAR"
+    return 2
+  fi
+  _sp_sl_n=$1
+  _sp_is_name "$_sp_sl_n" || return 2
+  _sp_check_out_name "$_sp_sl_n" || return $?
+  _sp_sl_v=$(_sp_ref_get "$_sp_sl_n") || return $?
+  _sp_set_var "$_sp_sl_n" "$(_sp_str_lower "$_sp_sl_v")"
+}
+
+# str_upper VAR —— 转大写，原地改写该变量
+str_upper() {
+  if [ "$#" -lt 1 ]; then
+    log_error "Usage: str_upper VAR"
+    return 2
+  fi
+  _sp_su_n=$1
+  _sp_is_name "$_sp_su_n" || return 2
+  _sp_check_out_name "$_sp_su_n" || return $?
+  _sp_su_v=$(_sp_ref_get "$_sp_su_n") || return $?
+  _sp_set_var "$_sp_su_n" "$(_sp_str_upper "$_sp_su_v")"
+}
+
+# str_contains HAYSTACK NEEDLE —— 返回码；空 needle 恒返回 1
+str_contains() {
+  if [ -z "${2:-}" ]; then
+    return 1
+  fi
+  case "${1:-}" in
+    *"$2"*) return 0 ;;
+  esac
+  return 1
+}
+
+# str_starts_with STR PREFIX —— 前缀匹配；用返回码而不是布尔值
+str_starts_with() {
+  if [ -z "${2:-}" ]; then
+    return 1
+  fi
+  case "${1:-}" in
+    "$2"*) return 0 ;;
+  esac
+  return 1
+}
+
+# str_ends_with STR SUFFIX —— 后缀匹配；用返回码而不是布尔值
+str_ends_with() {
+  if [ -z "${2:-}" ]; then
+    return 1
+  fi
+  case "${1:-}" in
+    *"$2") return 0 ;;
+  esac
+  return 1
+}
+
+# str_repeat VAR COUNT STRING —— 把字符串重复 N 次写进变量
+str_repeat() {
+  if [ "$#" -lt 3 ]; then
+    log_error "Usage: str_repeat VAR COUNT STRING"
+    return 2
+  fi
+  _sp_sr_n=$1
+  _sp_sr_count=$2
+  _sp_sr_s=$3
+  _sp_is_name "$_sp_sr_n" || return 2
+  _sp_check_out_name "$_sp_sr_n" || return $?
+  case "$_sp_sr_count" in
+    '' | *[!0-9]*) return 2 ;;
+  esac
+  _sp_sr_out=""
+  _sp_sr_i=0
+  while [ "$_sp_sr_i" -lt "$_sp_sr_count" ]; do
+    _sp_sr_out="${_sp_sr_out}${_sp_sr_s}"
+    _sp_sr_i=$((_sp_sr_i + 1))
+  done
+  _sp_set_var "$_sp_sr_n" "$_sp_sr_out"
+}
+
+# ---- 校验（失败返回 1，原因写进 SK_VALIDATE_ERR；与主库同名同义）----
+
+# validate_not_empty VALUE —— 非空校验
+validate_not_empty() {
+  if [ -n "${1:-}" ]; then
+    return 0
+  fi
+  SK_VALIDATE_ERR="value must not be empty"
+  return 1
+}
+
+# validate_single_line VALUE —— 单行文本；值里不许带换行或回车
+#
+# 为什么用 tr 而不是字面字节常量：POSIX sh 没有 $'\r' 展开，判「值里带 CR」
+# 只能靠字面字节 —— 而**字面 CR 字节在编辑链路里会被悄悄弄丢**（工具链重写
+# 这一行时它就没了）⇒ 判据一旦依赖它，就变成「谁碰过这行谁负责补回来」。
+# 改成 tr 去掉 LF/CR 再比对：实现稳，门禁也能改成**能力判据**（见
+# tools/check_posix.sh 的 validate_single_line 自检）而不是字节计数。
+validate_single_line() {
+  _sp_vsl_v=${1:-}
+  _sp_vsl_clean=$(printf '%s' "$_sp_vsl_v" | tr -d '\n\r')
+  if [ "$_sp_vsl_clean" != "$_sp_vsl_v" ]; then
+    SK_VALIDATE_ERR="value must be a single line"
+    return 1
+  fi
+  return 0
+}
+
+# validate_key VALUE —— 合法配置键名
+validate_key() {
+  case "${1:-}" in
+    [A-Za-z_]*) ;;
+    *)
+      SK_VALIDATE_ERR="invalid configuration key: ${1:-}"
+      return 1
+      ;;
+  esac
+  case "${1:-}" in
+    *[!A-Za-z0-9_]*)
+      SK_VALIDATE_ERR="invalid configuration key: ${1:-}"
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+# validate_port VALUE —— 1-65535 的端口号
+validate_port() {
+  _sp_vp_v=${1:-}
+  case "$_sp_vp_v" in
+    '' | *[!0-9]*)
+      SK_VALIDATE_ERR="port must be a number: $_sp_vp_v"
+      return 1
+      ;;
+  esac
+  if [ "$_sp_vp_v" -ge 1 ] && [ "$_sp_vp_v" -le 65535 ]; then
+    return 0
+  fi
+  SK_VALIDATE_ERR="port out of range: $_sp_vp_v"
+  return 1
+}
+
+# validate_ip VALUE —— 四段十进制，每段 0-255，且不接受前导零
+#
+# 用 POSIX case 的模式交替（主库用 ERE 正则）：两边的**范围语义一样**
+# （都受 locale 的 collation 影响）⇒ 不会出现「主库接受、设备侧拒绝」的漂移。
+# ⚠️ 已知共性缺陷（两侧都有，不是本版引入）：UTF-8 排序规则下 [0-9] 可能匹配
+# 非 ASCII 数字。修它要动主库的 stable 函数 validate_ip ⇒ 另提一版。
+validate_ip() {
+  _sp_vi_v=${1:-}
+  # 主库用一条 ERE 表达「四段十进制、每段 0-255、不接受前导零」。
+  # POSIX 的 case 里 "|" 是**语法层**的分隔符，不是模式元字符 ⇒ 展开出来的
+  # 交替不成立（实测 dash 直接不匹配）⇒ 改成**逐段判定**，每段用六个
+  # 模式穷举：0 / 一位 / 两位 / 1xx / 2[0-4]x / 25[0-5]。
+  # 与主库 ERE 的集合等价；范围类的 locale 敏感点两侧一致（同义优先于修正）。
+  case "$_sp_vi_v" in
+    .* | *.)
+      SK_VALIDATE_ERR="invalid IPv4 address: $_sp_vi_v"
+      return 1
+      ;;
+  esac
+  _sp_vi_rest=$_sp_vi_v
+  _sp_vi_n=0
+  while [ -n "$_sp_vi_rest" ]; do
+    _sp_vi_n=$((_sp_vi_n + 1))
+    if [ "$_sp_vi_n" -gt 4 ]; then
+      SK_VALIDATE_ERR="invalid IPv4 address: $_sp_vi_v"
+      return 1
+    fi
+    case "$_sp_vi_rest" in
+      *.*)
+        _sp_vi_seg=${_sp_vi_rest%%.*}
+        _sp_vi_rest=${_sp_vi_rest#*.}
+        ;;
+      *)
+        _sp_vi_seg=$_sp_vi_rest
+        _sp_vi_rest=""
+        ;;
+    esac
+    if [ -z "$_sp_vi_seg" ]; then
+      SK_VALIDATE_ERR="invalid IPv4 address: $_sp_vi_v"
+      return 1
+    fi
+    case "$_sp_vi_seg" in
+      0 | [1-9] | [1-9][0-9] | 1[0-9][0-9] | 2[0-4][0-9] | 25[0-5]) ;;
+      *)
+        SK_VALIDATE_ERR="invalid IPv4 address: $_sp_vi_v"
+        return 1
+        ;;
+    esac
+  done
+  if [ "$_sp_vi_n" -ne 4 ]; then
+    SK_VALIDATE_ERR="invalid IPv4 address: $_sp_vi_v"
+    return 1
+  fi
+  return 0
+}
+
+# validate_abs_path VALUE —— 绝对路径
+validate_abs_path() {
+  case "${1:-}" in
+    /*) return 0 ;;
+  esac
+  SK_VALIDATE_ERR="path must be absolute: ${1:-}"
+  return 1
+}
+
+# validate_url VALUE —— http/https URL
+#
+# 与主库同一口径：协议前缀 + 后面至少一个非空白字符（主库用一条 ERE 表达，
+# 这里拆成两步，判定结果等价）。
+validate_url() {
+  _sp_vu_v=${1:-}
+  case "$_sp_vu_v" in
+    http://* | https://*) ;;
+    *)
+      SK_VALIDATE_ERR="invalid URL: $_sp_vu_v"
+      return 1
+      ;;
+  esac
+  _sp_vu_rest=${_sp_vu_v#*://}
+  if [ -z "$_sp_vu_rest" ]; then
+    SK_VALIDATE_ERR="invalid URL: $_sp_vu_v"
+    return 1
+  fi
+  case "$_sp_vu_rest" in
+    *[[:space:]]*)
+      SK_VALIDATE_ERR="invalid URL: $_sp_vu_v"
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+# validate_enum VALUE "a|b|c" —— 取值必须在给定集合内
+validate_enum() {
+  _sp_ve_v=${1:-}
+  _sp_ve_choices=${2:-}
+  case "|$_sp_ve_choices|" in
+    *"|$_sp_ve_v|"*) return 0 ;;
+  esac
+  SK_VALIDATE_ERR="value not in allowed set: $_sp_ve_v ($_sp_ve_choices)"
+  return 1
+}
+
+# validate_version VALUE —— x.y.z 或 v1.2.3 形式的版本号
+#
+# 与主库 ERE ^v?[0-9]+(\.[0-9]+){0,2}([-.+][0-9A-Za-z.-]+)?$ 严格等价：
+# 原正则的「0~2 个 .数字 + 一个可选 [-.+] 开头后缀」合起来，等价于
+# 「前导数字串 + 空，或以 - / . / + 开头且后面全是 [0-9A-Za-z.-]」
+# （[0-9A-Za-z.-] 末尾的 - 是字面量，所以 .2a 与 1.2.3- 在主库里也是合法值 ——
+# 同义优先于修正，设备侧与主库保持同一判定集合）。
+validate_version() {
+  _sp_vvn_orig=${1:-}
+  _sp_vvn_v=$_sp_vvn_orig
+  case "$_sp_vvn_v" in
+    v*) _sp_vvn_v=${_sp_vvn_v#v} ;;
+  esac
+  case "$_sp_vvn_v" in
+    [0-9]*) ;;
+    *)
+      SK_VALIDATE_ERR="invalid version: $_sp_vvn_orig"
+      return 1
+      ;;
+  esac
+  _sp_vvn_rest=${_sp_vvn_v#"${_sp_vvn_v%%[!0-9]*}"}
+  if [ -z "$_sp_vvn_rest" ]; then
+    return 0
+  fi
+  case "$_sp_vvn_rest" in
+    [-+.]?*)
+      # 分隔符 - / . / + 只允许出现在后缀的**第一个字符**；
+      # 其余字符必须与主库 [0-9A-Za-z.-] 一致（不含 +，所以 1.2.3-rc.1+build 非法）
+      _sp_vvn_tail=${_sp_vvn_rest#?}
+      case "$_sp_vvn_tail" in
+        *[!0-9A-Za-z.-]*) ;;
+        *) return 0 ;;
+      esac
+      ;;
+  esac
+  SK_VALIDATE_ERR="invalid version: $_sp_vvn_orig"
+  return 1
+}
+
 # ---- 下载与校验 ----
 
 # net_sha256 FILE —— 算 sha256（stdout 是摘要）
@@ -411,42 +1237,375 @@ net_verify() {
   return 5
 }
 
-# net_download URL DEST [SHA256] —— 下载（可选校验）
-net_download() {
-  if [ "$#" -lt 2 ]; then
-    log_error "usage: net_download URL DEST [SHA256]"
-    return 2
-  fi
+# _sp_download_raw URL DEST —— 下载到 DEST（curl 优先，其次 wget）
+_sp_download_raw() {
+  _sp_dr_url=$1
+  _sp_dr_dest=$2
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$1" -o "$2" || return 1
+    curl -fsSL --connect-timeout 15 --max-time 900 -o "$_sp_dr_dest" "$_sp_dr_url"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q -O "$2" "$1" || return 1
+    wget -q -T 60 -t 2 -O "$_sp_dr_dest" "$_sp_dr_url"
   else
     log_error "curl or wget is required to download"
     return 3
   fi
-  if [ "$#" -ge 3 ] && [ -n "$3" ]; then
-    net_verify "$2" "$3" || return $?
+}
+
+# net_download URL DEST [SHA256] —— 下载并可选校验 sha256；已有本地缓存且校验通过就不重下
+#
+# 与主库**同名同义**（v1.10.0 时这一条是「声明过的差异」，本版收口）：
+# 缓存复用（命中就不重下）、.part 临时文件（下载完才改名）、镜像回退、
+# `downloading:` 日志、以及四个退出码（2 用法错 / 3 没有 curl 或 wget /
+# 4 下载失败 / 5 校验和不匹配）都逐条对齐。
+net_download() {
+  if [ "$#" -lt 2 ]; then
+    log_error "Usage: net_download URL DEST [SHA256]"
+    return 2
+  fi
+  _sp_nd_url=$1
+  _sp_nd_dest=$2
+  _sp_nd_expect=${3:-}
+  _sp_nd_dir=$(dirname "$_sp_nd_dest") || return 1
+  fs_ensure_dir "$_sp_nd_dir" "" || return 1
+
+  if [ -f "$_sp_nd_dest" ]; then
+    if [ -z "$_sp_nd_expect" ]; then
+      log_debug "using cached file: $_sp_nd_dest"
+      return 0
+    fi
+    if net_verify "$_sp_nd_dest" "$_sp_nd_expect" >/dev/null 2>&1; then
+      log_debug "using cached file: $_sp_nd_dest"
+      return 0
+    fi
+    log_warn "cached file is invalid, re-downloading: $_sp_nd_dest"
+    rm -f "$_sp_nd_dest"
+  fi
+
+  log_info "downloading: $_sp_nd_url"
+  _sp_nd_tmp="$_sp_nd_dest.part.$$"
+  rm -f "$_sp_nd_tmp"
+
+  # 不用 `if ! _sp_download_raw ...`：那样拿不到它自己的退出码，
+  # 「没有 curl/wget」（3）与「下载失败」（4）就分不开。
+  _sp_download_raw "$_sp_nd_url" "$_sp_nd_tmp"
+  _sp_nd_rc=$?
+  if [ "$_sp_nd_rc" -ne 0 ]; then
+    if [ "$_sp_nd_rc" -eq 3 ]; then
+      rm -f "$_sp_nd_tmp"
+      return 3
+    fi
+    if [ -n "${SHELLKIT_MIRROR_FROM:-}" ] && [ -n "${SHELLKIT_MIRROR_TO:-}" ]; then
+      case "$_sp_nd_url" in
+        "${SHELLKIT_MIRROR_FROM}"*)
+          # 模式要整体加引号（与主库同一写法）
+          # shellcheck disable=SC2295
+          _sp_nd_alt="${SHELLKIT_MIRROR_TO}${_sp_nd_url#${SHELLKIT_MIRROR_FROM}}"
+          log_warn "retrying via mirror: $_sp_nd_alt"
+          if ! _sp_download_raw "$_sp_nd_alt" "$_sp_nd_tmp"; then
+            rm -f "$_sp_nd_tmp"
+            log_error "download failed: $_sp_nd_url"
+            return 4
+          fi
+          ;;
+        *)
+          rm -f "$_sp_nd_tmp"
+          log_error "download failed: $_sp_nd_url"
+          return 4
+          ;;
+      esac
+    else
+      rm -f "$_sp_nd_tmp"
+      log_error "download failed: $_sp_nd_url"
+      return 4
+    fi
+  fi
+
+  if [ -n "$_sp_nd_expect" ] && ! net_verify "$_sp_nd_tmp" "$_sp_nd_expect"; then
+    rm -f "$_sp_nd_tmp"
+    return 5
+  fi
+  if ! mv -f "$_sp_nd_tmp" "$_sp_nd_dest"; then
+    rm -f "$_sp_nd_tmp"
+    return 1
   fi
   return 0
 }
 
-# ---- 配置（环境变量 > 配置文件 > 默认值）----
+# ---- 配置（环境变量 > 配置层 > 配置文件 > 默认值）----
+SK_CONF_FILE=""
+SK_CONF_FORMAT="auto"
+SK_CONF_N=0
+SK_CONF_KEYS=""
+SK_CONF_VALUES=""
 
-_SK_POSIX_CONF=""
+_sp_conf_env_shape() {
+  case "${1:-}" in
+    *=*) ;;
+    *) return 1 ;;
+  esac
+  _sp_ces_k=${1%%=*}
+  validate_key "$_sp_ces_k"
+}
 
-# conf_init FILE —— 指定配置文件
+_sp_conf_dotenv_value() {
+  _sp_cdv_v=${1:-}
+  _sp_cdv_v="${_sp_cdv_v%"${_sp_cdv_v##*[![:space:]]}"}"
+  case "$_sp_cdv_v" in
+    '"'*'"')
+      if [ ${#_sp_cdv_v} -ge 2 ]; then
+        _sp_cdv_v=${_sp_cdv_v#?}
+        _sp_cdv_v=${_sp_cdv_v%?}
+      fi
+      ;;
+    "'"*"'")
+      if [ ${#_sp_cdv_v} -ge 2 ]; then
+        _sp_cdv_v=${_sp_cdv_v#?}
+        _sp_cdv_v=${_sp_cdv_v%?}
+      fi
+      ;;
+  esac
+  _SP_CONF_DVAL=$_sp_cdv_v
+  return 0
+}
+
+# 解析一行赋值：0=得到键值（_SP_CONF_PKEY/_SP_CONF_PVAL）；1=空行/注释；2=非法行
+_sp_conf_assign() {
+  _sp_ca_line=${1:-}
+  _sp_ca_fmt=${2:-auto}
+  _SP_CONF_PKEY=""
+  _SP_CONF_PVAL=""
+  case "$_sp_ca_line" in
+    '' | '#'*) return 1 ;;
+  esac
+  case "$_sp_ca_fmt" in
+    env | dotenv | auto) ;;
+    *) _sp_ca_fmt="auto" ;;
+  esac
+  if [ "$_sp_ca_fmt" = "auto" ]; then
+    if _sp_conf_env_shape "$_sp_ca_line"; then
+      _SP_CONF_PKEY=${_sp_ca_line%%=*}
+      _SP_CONF_PVAL=${_sp_ca_line#*=}
+      return 0
+    fi
+    _sp_ca_fmt="dotenv"
+  fi
+  _sp_ca_body="$_sp_ca_line"
+  case "$_sp_ca_fmt" in
+    env)
+      if ! _sp_conf_env_shape "$_sp_ca_body"; then
+        return 2
+      fi
+      _SP_CONF_PKEY=${_sp_ca_body%%=*}
+      _SP_CONF_PVAL=${_sp_ca_body#*=}
+      return 0
+      ;;
+    dotenv)
+      _sp_ca_body="${_sp_ca_body#"${_sp_ca_body%%[![:space:]]*}"}"
+      case "$_sp_ca_body" in
+        export[[:space:]]*)
+          _sp_ca_body=${_sp_ca_body#export}
+          _sp_ca_body="${_sp_ca_body#"${_sp_ca_body%%[![:space:]]*}"}"
+          ;;
+      esac
+      case "$_sp_ca_body" in
+        *=*) ;;
+        *) return 2 ;;
+      esac
+      _sp_ca_key=${_sp_ca_body%%=*}
+      if ! validate_key "$_sp_ca_key"; then
+        return 2
+      fi
+      _sp_conf_dotenv_value "${_sp_ca_body#*=}"
+      _SP_CONF_PKEY=$_sp_ca_key
+      _SP_CONF_PVAL=$_SP_CONF_DVAL
+      return 0
+      ;;
+  esac
+  return 2
+}
+
+_sp_conf_dotenv_token() {
+  _sp_cdt_v=${1:-}
+  _sp_conf_dotenv_value "$_sp_cdt_v"
+  if [ "$_SP_CONF_DVAL" = "$_sp_cdt_v" ]; then
+    printf '%s' "$_sp_cdt_v"
+    return 0
+  fi
+  _sp_cdt_cand="\"$_sp_cdt_v\""
+  _sp_conf_dotenv_value "$_sp_cdt_cand"
+  if [ "$_SP_CONF_DVAL" = "$_sp_cdt_v" ]; then
+    printf '%s' "$_sp_cdt_cand"
+    return 0
+  fi
+  _sp_cdt_cand="'$_sp_cdt_v'"
+  _sp_conf_dotenv_value "$_sp_cdt_cand"
+  if [ "$_SP_CONF_DVAL" = "$_sp_cdt_v" ]; then
+    printf '%s' "$_sp_cdt_cand"
+    return 0
+  fi
+  printf '%s' "$_sp_cdt_v"
+  return 0
+}
+
+_sp_conf_line_style() {
+  _sp_cln_line=${1:-}
+  _sp_cln_fmt=${2:-auto}
+  case "$_sp_cln_fmt" in
+    env)
+      printf 'env\n'
+      return 0
+      ;;
+    dotenv)
+      printf 'dotenv\n'
+      return 0
+      ;;
+  esac
+  if _sp_conf_env_shape "$_sp_cln_line"; then
+    printf 'env\n'
+  else
+    printf 'dotenv\n'
+  fi
+  return 0
+}
+
+_sp_conf_render_line() {
+  _sp_crl_line=${1:-}
+  _sp_crl_key=${2:-}
+  _sp_crl_value=${3:-}
+  _sp_crl_fmt=${4:-auto}
+  _sp_crl_style=$(_sp_conf_line_style "$_sp_crl_line" "$_sp_crl_fmt")
+  if [ "$_sp_crl_style" = "env" ]; then
+    printf '%s=%s\n' "$_sp_crl_key" "$_sp_crl_value"
+    return
+  fi
+  _sp_crl_body="$_sp_crl_line"
+  _sp_crl_body="${_sp_crl_body#"${_sp_crl_body%%[![:space:]]*}"}"
+  _sp_crl_prefix=""
+  _sp_crl_quote=""
+  case "$_sp_crl_body" in
+    export[[:space:]]*)
+      _sp_crl_prefix="export "
+      _sp_crl_body=${_sp_crl_body#export}
+      _sp_crl_body="${_sp_crl_body#"${_sp_crl_body%%[![:space:]]*}"}"
+      ;;
+  esac
+  _sp_crl_raw=${_sp_crl_body#*=}
+  case "$_sp_crl_raw" in
+    '"'*'"') _sp_crl_quote='"' ;;
+    "'"*"'") _sp_crl_quote="'" ;;
+  esac
+  if [ -n "$_sp_crl_quote" ]; then
+    case "$_sp_crl_value" in
+      *"$_sp_crl_quote"*) _sp_crl_quote="" ;;
+    esac
+  fi
+  if [ -n "$_sp_crl_quote" ]; then
+    printf '%s%s=%s%s%s\n' "$_sp_crl_prefix" "$_sp_crl_key" "$_sp_crl_quote" "$_sp_crl_value" "$_sp_crl_quote"
+  else
+    printf '%s%s=%s\n' "$_sp_crl_prefix" "$_sp_crl_key" "$(_sp_conf_dotenv_token "$_sp_crl_value")"
+  fi
+}
+
+_sp_conf_new_line() {
+  _sp_cnl_key=${1:-}
+  _sp_cnl_value=${2:-}
+  _sp_cnl_fmt=${3:-auto}
+  case "$_sp_cnl_fmt" in
+    dotenv)
+      printf '%s=%s\n' "$_sp_cnl_key" "$(_sp_conf_dotenv_token "$_sp_cnl_value")"
+      ;;
+    *)
+      printf '%s=%s\n' "$_sp_cnl_key" "$_sp_cnl_value"
+      ;;
+  esac
+}
+
+_sp_conf_layer_set() {
+  _sp_clset_k=${1:-}
+  _sp_clset_v=${2:-}
+  _sp_clset_cur=""
+  _sp_clset_i=0
+  while [ "$_sp_clset_i" -lt "$SK_CONF_N" ]; do
+    eval "_sp_clset_cur=\${SK_CONF_KEY_${_sp_clset_i}-}"
+    if [ "$_sp_clset_cur" = "$_sp_clset_k" ]; then
+      _sp_set_var "SK_CONF_VAL_${_sp_clset_i}" "$_sp_clset_v"
+      return 0
+    fi
+    _sp_clset_i=$((_sp_clset_i + 1))
+  done
+  _sp_set_var "SK_CONF_KEY_${_sp_clset_i}" "$_sp_clset_k"
+  _sp_set_var "SK_CONF_VAL_${_sp_clset_i}" "$_sp_clset_v"
+  SK_CONF_N=$((SK_CONF_N + 1))
+  return 0
+}
+
+_sp_conf_layer_get() {
+  _sp_clget_k=${1:-}
+  _sp_clget_cur=""
+  _sp_clget_val=""
+  _sp_clget_i=0
+  while [ "$_sp_clget_i" -lt "$SK_CONF_N" ]; do
+    eval "_sp_clget_cur=\${SK_CONF_KEY_${_sp_clget_i}-}"
+    if [ "$_sp_clget_cur" = "$_sp_clget_k" ]; then
+      eval "_sp_clget_val=\${SK_CONF_VAL_${_sp_clget_i}-}"
+      printf '%s\n' "$_sp_clget_val"
+      return 0
+    fi
+    _sp_clget_i=$((_sp_clget_i + 1))
+  done
+  return 1
+}
+
+_sp_conf_layer_has() {
+  _sp_clhas_k=${1:-}
+  _sp_clhas_cur=""
+  _sp_clhas_i=0
+  while [ "$_sp_clhas_i" -lt "$SK_CONF_N" ]; do
+    eval "_sp_clhas_cur=\${SK_CONF_KEY_${_sp_clhas_i}-}"
+    if [ "$_sp_clhas_cur" = "$_sp_clhas_k" ]; then
+      return 0
+    fi
+    _sp_clhas_i=$((_sp_clhas_i + 1))
+  done
+  return 1
+}
+
+_sp_conf_layer_del() {
+  _sp_cldel_k=${1:-}
+  _sp_cldel_cur=""
+  _sp_cldel_next_k=""
+  _sp_cldel_next_v=""
+  _sp_cldel_i=0
+  while [ "$_sp_cldel_i" -lt "$SK_CONF_N" ]; do
+    eval "_sp_cldel_cur=\${SK_CONF_KEY_${_sp_cldel_i}-}"
+    if [ "$_sp_cldel_cur" = "$_sp_cldel_k" ]; then
+      _sp_cldel_j=$_sp_cldel_i
+      while [ "$_sp_cldel_j" -lt $((SK_CONF_N - 1)) ]; do
+        eval "_sp_cldel_next_k=\${SK_CONF_KEY_$((_sp_cldel_j + 1))-}"
+        eval "_sp_cldel_next_v=\${SK_CONF_VAL_$((_sp_cldel_j + 1))-}"
+        _sp_set_var "SK_CONF_KEY_${_sp_cldel_j}" "$_sp_cldel_next_k"
+        _sp_set_var "SK_CONF_VAL_${_sp_cldel_j}" "$_sp_cldel_next_v"
+        _sp_cldel_j=$((_sp_cldel_j + 1))
+      done
+      SK_CONF_N=$((SK_CONF_N - 1))
+      unset "SK_CONF_KEY_${SK_CONF_N}" "SK_CONF_VAL_${SK_CONF_N}"
+      return 0
+    fi
+    _sp_cldel_i=$((_sp_cldel_i + 1))
+  done
+  return 0
+}
+
+# conf_init FILE [--format env|dotenv]
 conf_init() {
-  # 与主库的差异（有意为之，capabilities.tsv 里写明）：主库支持 dotenv 格式，
-  # POSIX 子集只支持 env 风格（KEY=VALUE）⇒ 不支持的格式**显式拒绝**（退 2），
-  # 而不是默默当 env 解析 —— 默默当 env 解析 ⇒ 取到的值悄悄不同。
   _sp_ci_file=""
   _sp_ci_format=auto
+  _sp_ci_seen=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --format)
         if [ "$#" -lt 2 ]; then
-          log_error "Usage: conf_init FILE [--format env]"
+          log_error "Usage: conf_init FILE [--format env|dotenv]"
           return 2
         fi
         _sp_ci_format=$2
@@ -456,76 +1615,352 @@ conf_init() {
         _sp_ci_format=${1#--format=}
         shift
         ;;
+      --)
+        shift
+        break
+        ;;
       -*)
-        log_error "Usage: conf_init FILE [--format env]"
+        log_error "Usage: conf_init FILE [--format env|dotenv]"
         return 2
         ;;
       *)
-        if [ -n "$_sp_ci_file" ]; then
-          log_error "Usage: conf_init FILE [--format env]"
+        if [ "$_sp_ci_seen" -eq 1 ]; then
+          log_error "Usage: conf_init FILE [--format env|dotenv]"
           return 2
         fi
         _sp_ci_file=$1
+        _sp_ci_seen=1
         shift
         ;;
     esac
   done
-  if [ -z "$_sp_ci_file" ]; then
-    log_error "Usage: conf_init FILE [--format env]"
+  if ! validate_not_empty "$_sp_ci_file"; then
+    log_error "configuration file path is required"
     return 2
   fi
   case "$_sp_ci_format" in
-    auto | env) ;;
+    auto | env | dotenv) ;;
     *)
-      log_error "unsupported configuration format: $_sp_ci_format (the POSIX subset supports env only)"
+      log_error "invalid configuration format: $_sp_ci_format"
       return 2
       ;;
   esac
+  SK_CONF_FILE=$_sp_ci_file
+  SK_CONF_FORMAT=$_sp_ci_format
+  export SK_CONF_FILE SK_CONF_FORMAT
   _SK_POSIX_CONF=$_sp_ci_file
+  if [ "$_sp_ci_format" != "auto" ] && [ -f "$_sp_ci_file" ]; then
+    _sp_ci_lineno=0
+    while IFS= read -r _sp_ci_line || [ -n "$_sp_ci_line" ]; do
+      _sp_ci_lineno=$((_sp_ci_lineno + 1))
+      case "$_sp_ci_line" in
+        '' | '#'*) continue ;;
+      esac
+      _sp_conf_assign "$_sp_ci_line" "$_sp_ci_format"
+      _sp_ci_rc=$?
+      if [ "$_sp_ci_rc" -eq 2 ]; then
+        if [ "$_sp_ci_format" = "env" ]; then
+          log_warn "skipping invalid configuration line: $_sp_ci_file:$_sp_ci_lineno"
+        else
+          log_warn "skipping invalid dotenv line: $_sp_ci_file:$_sp_ci_lineno"
+        fi
+      fi
+    done <"$_sp_ci_file"
+  fi
   return 0
+}
+
+conf_file() { printf '%s\n' "${SK_CONF_FILE:-}"; }
+conf_format() { printf '%s\n' "${SK_CONF_FORMAT:-auto}"; }
+
+conf_get() {
+  _sp_cg_key=${1:-}
+  _sp_cg_default=${2:-}
+  _sp_cg_file=${SK_CONF_FILE:-}
+  if ! validate_key "$_sp_cg_key"; then
+    printf '%s\n' "$_sp_cg_default"
+    return 2
+  fi
+  if _sp_cg_value=$(_sp_conf_layer_get "$_sp_cg_key"); then
+    printf '%s\n' "$_sp_cg_value"
+    return 0
+  fi
+  _sp_cg_found=0
+  _sp_cg_value=""
+  if [ -n "$_sp_cg_file" ] && [ -f "$_sp_cg_file" ]; then
+    while IFS= read -r _sp_cg_line || [ -n "$_sp_cg_line" ]; do
+      case "$_sp_cg_line" in
+        '' | '#'*) continue ;;
+      esac
+      if _sp_conf_assign "$_sp_cg_line" "${SK_CONF_FORMAT:-auto}"; then
+        if [ "$_SP_CONF_PKEY" = "$_sp_cg_key" ]; then
+          _sp_cg_value=$_SP_CONF_PVAL
+          _sp_cg_found=1
+        fi
+      fi
+    done <"$_sp_cg_file"
+  fi
+  if [ "$_sp_cg_found" -eq 0 ]; then
+    _sp_cg_value=$_sp_cg_default
+  fi
+  printf '%s\n' "$_sp_cg_value"
+  return 0
+}
+
+conf_has() {
+  _sp_ch_key=${1:-}
+  _sp_ch_file=${SK_CONF_FILE:-}
+  if ! validate_key "$_sp_ch_key"; then
+    return 2
+  fi
+  if _sp_conf_layer_has "$_sp_ch_key"; then
+    return 0
+  fi
+  if [ -z "$_sp_ch_file" ] || [ ! -f "$_sp_ch_file" ]; then
+    return 1
+  fi
+  while IFS= read -r _sp_ch_line || [ -n "$_sp_ch_line" ]; do
+    case "$_sp_ch_line" in
+      '' | '#'*) continue ;;
+    esac
+    if _sp_conf_assign "$_sp_ch_line" "${SK_CONF_FORMAT:-auto}"; then
+      if [ "$_SP_CONF_PKEY" = "$_sp_ch_key" ]; then
+        return 0
+      fi
+    fi
+  done <"$_sp_ch_file"
+  return 1
 }
 
 # _sk_posix_valid_name NAME —— 合法的变量名吗（eval 之前必须查）
+# 与主库 _sk_is_name 同一口径（拒绝数字开头 —— 否则 ${1ABC-} 会报 bad substitution）
 _sk_posix_valid_name() {
-  case "${1:-}" in
-    '' | *[!A-Za-z0-9_]*) return 1 ;;
-  esac
-  return 0
+  _sp_is_name "${1:-}"
 }
 
-# conf_get_any KEY DEFAULT —— 取配置值
 conf_get_any() {
-  # 与主库同一口径：默认值可省（主库 `conf_get_any KEY` 退 0 并打印空行）。
-  # 曾强制两个参数 ⇒ 同一个调用在设备侧退 2。
   if [ "$#" -lt 1 ]; then
     return 2
   fi
-  _sp_c_default=${2:-}
-  if ! _sk_posix_valid_name "$1"; then
-    printf '%s\n' "$_sp_c_default"
+  _sp_cga_key=$1
+  _sp_cga_default=${2:-}
+  if ! _sk_posix_valid_name "$_sp_cga_key"; then
+    printf '%s\n' "$_sp_cga_default"
     return 2
   fi
-  # 环境变量优先。用 printenv 而不是 eval 间接引用：POSIX 没有 ${!var}，
-  # eval 那一套既能注入又过不了 shellcheck 的 sh 方言；printenv 是标准命令，
-  # 键名查过了，取不到就是取不到（不报错，落到配置文件与默认值）。
-  _sp_c_env=$(printenv "$1" 2>/dev/null || true)
-  if [ -n "$_sp_c_env" ]; then
-    printf '%s\n' "$_sp_c_env"
+  # 与主库同一口径：读 shell 变量（不管有没有 export），名字已校验不会注入
+  _sp_cga_env=$(_sp_ref_get "$_sp_cga_key")
+  if [ -n "$_sp_cga_env" ]; then
+    printf '%s\n' "$_sp_cga_env"
     return 0
   fi
-  if [ -n "$_SK_POSIX_CONF" ] && [ -r "$_SK_POSIX_CONF" ]; then
-    while IFS= read -r _sp_c_line || [ -n "$_sp_c_line" ]; do
-      case "$_sp_c_line" in
-        "$1="*)
-          printf '%s\n' "${_sp_c_line#*=}"
-          return 0
-          ;;
-      esac
-    done <"$_SK_POSIX_CONF"
+  conf_get "$_sp_cga_key" "$_sp_cga_default"
+}
+
+conf_load_dotenv() {
+  _sp_cld_file=${1:-}
+  if ! validate_not_empty "$_sp_cld_file"; then
+    log_error "configuration file path is required"
+    return 2
   fi
-  printf '%s\n' "$_sp_c_default"
+  if [ ! -f "$_sp_cld_file" ] || [ ! -r "$_sp_cld_file" ]; then
+    log_error "Required file not found: $_sp_cld_file"
+    return 3
+  fi
+  _sp_cld_lineno=0
+  while IFS= read -r _sp_cld_line || [ -n "$_sp_cld_line" ]; do
+    _sp_cld_lineno=$((_sp_cld_lineno + 1))
+    _sp_conf_assign "$_sp_cld_line" dotenv
+    _sp_cld_rc=$?
+    case "$_sp_cld_rc" in
+      0) _sp_conf_layer_set "$_SP_CONF_PKEY" "$_SP_CONF_PVAL" ;;
+      1) ;;
+      2) log_warn "skipping invalid dotenv line: $_sp_cld_file:$_sp_cld_lineno" ;;
+    esac
+  done <"$_sp_cld_file"
   return 0
 }
+
+conf_source() {
+  _sp_cs_file=${1:-}
+  if ! validate_not_empty "$_sp_cs_file"; then
+    log_error "configuration file path is required"
+    return 2
+  fi
+  if [ ! -f "$_sp_cs_file" ] || [ ! -r "$_sp_cs_file" ]; then
+    log_error "Required file not found: $_sp_cs_file"
+    return 3
+  fi
+  _sp_cs_lineno=0
+  while IFS= read -r _sp_cs_line || [ -n "$_sp_cs_line" ]; do
+    _sp_cs_lineno=$((_sp_cs_lineno + 1))
+    _sp_conf_assign "$_sp_cs_line" dotenv
+    _sp_cs_rc=$?
+    case "$_sp_cs_rc" in
+      0) export "${_SP_CONF_PKEY}=${_SP_CONF_PVAL}" ;;
+      1) ;;
+      2) log_warn "skipping invalid dotenv line: $_sp_cs_file:$_sp_cs_lineno" ;;
+    esac
+  done <"$_sp_cs_file"
+  return 0
+}
+
+conf_set() {
+  _sp_cset_key=${1:-}
+  _sp_cset_value=${2:-}
+  _sp_cset_file=${SK_CONF_FILE:-}
+  _sp_cset_fmt=${SK_CONF_FORMAT:-auto}
+  if ! validate_key "$_sp_cset_key"; then
+    log_error "invalid configuration key: $_sp_cset_key"
+    return 2
+  fi
+  if ! validate_single_line "$_sp_cset_value"; then
+    log_error "configuration value must be a single line: $_sp_cset_key"
+    return 2
+  fi
+  if [ -z "$_sp_cset_file" ]; then
+    log_error "configuration file is not initialized"
+    return 3
+  fi
+  _sp_cset_origin=$(conf_get "$_sp_cset_key")
+  if conf_has "$_sp_cset_key" && [ "$_sp_cset_value" = "$_sp_cset_origin" ]; then
+    return 0
+  fi
+  _sp_cset_dir=$(dirname "$_sp_cset_file") || return 1
+  fs_ensure_dir "$_sp_cset_dir" "" || return 1
+  _sp_cset_tmp=$(mktemp "$_sp_cset_file.tmp.XXXXXX") || return 1
+  _sp_cset_replaced=0
+  _sp_cset_werr=0
+  if [ -f "$_sp_cset_file" ]; then
+    while IFS= read -r _sp_cset_line || [ -n "$_sp_cset_line" ]; do
+      if _sp_conf_assign "$_sp_cset_line" "$_sp_cset_fmt" && [ "$_SP_CONF_PKEY" = "$_sp_cset_key" ]; then
+        if [ "$_sp_cset_replaced" -eq 0 ]; then
+          _sp_conf_render_line "$_sp_cset_line" "$_sp_cset_key" "$_sp_cset_value" "$_sp_cset_fmt" || _sp_cset_werr=1
+          _sp_cset_replaced=1
+        fi
+        continue
+      fi
+      printf '%s\n' "$_sp_cset_line" || _sp_cset_werr=1
+    done <"$_sp_cset_file" >"$_sp_cset_tmp"
+  fi
+  if [ "$_sp_cset_replaced" -eq 0 ]; then
+    _sp_conf_new_line "$_sp_cset_key" "$_sp_cset_value" "$_sp_cset_fmt" >>"$_sp_cset_tmp" || _sp_cset_werr=1
+  fi
+  if [ "$_sp_cset_werr" -ne 0 ]; then
+    rm -f "$_sp_cset_tmp"
+    log_error "failed to write the file: $_sp_cset_file"
+    return 1
+  fi
+  chmod 600 "$_sp_cset_tmp" 2>/dev/null || true
+  if ! mv -f "$_sp_cset_tmp" "$_sp_cset_file"; then
+    rm -f "$_sp_cset_tmp"
+    return 1
+  fi
+  if _sp_conf_layer_has "$_sp_cset_key"; then
+    _sp_conf_layer_set "$_sp_cset_key" "$_sp_cset_value"
+  fi
+  return 0
+}
+
+conf_unset() {
+  _sp_cu_key=${1:-}
+  _sp_cu_file=${SK_CONF_FILE:-}
+  _sp_cu_fmt=${SK_CONF_FORMAT:-auto}
+  if ! validate_key "$_sp_cu_key"; then
+    return 2
+  fi
+  if ! conf_has "$_sp_cu_key"; then
+    return 0
+  fi
+  if [ -z "$_sp_cu_file" ]; then
+    _sp_conf_layer_del "$_sp_cu_key"
+    return 0
+  fi
+  _sp_cu_tmp=$(mktemp "$_sp_cu_file.tmp.XXXXXX") || return 1
+  _sp_cu_werr=0
+  while IFS= read -r _sp_cu_line || [ -n "$_sp_cu_line" ]; do
+    if _sp_conf_assign "$_sp_cu_line" "$_sp_cu_fmt" && [ "$_SP_CONF_PKEY" = "$_sp_cu_key" ]; then
+      continue
+    fi
+    printf '%s\n' "$_sp_cu_line" || _sp_cu_werr=1
+  done <"$_sp_cu_file" >"$_sp_cu_tmp"
+  if [ "$_sp_cu_werr" -ne 0 ]; then
+    rm -f "$_sp_cu_tmp"
+    log_error "failed to write the file: $_sp_cu_file"
+    return 1
+  fi
+  chmod 600 "$_sp_cu_tmp" 2>/dev/null || true
+  if ! mv -f "$_sp_cu_tmp" "$_sp_cu_file"; then
+    rm -f "$_sp_cu_tmp"
+    return 1
+  fi
+  _sp_conf_layer_del "$_sp_cu_key"
+  return 0
+}
+
+conf_disable() {
+  _sp_cd_key=${1:-}
+  _sp_cd_file=${SK_CONF_FILE:-}
+  _sp_cd_fmt=${SK_CONF_FORMAT:-auto}
+  if ! validate_key "$_sp_cd_key"; then
+    return 2
+  fi
+  if ! conf_has "$_sp_cd_key"; then
+    return 0
+  fi
+  if [ -z "$_sp_cd_file" ]; then
+    _sp_conf_layer_del "$_sp_cd_key"
+    return 0
+  fi
+  _sp_cd_tmp=$(mktemp "$_sp_cd_file.tmp.XXXXXX") || return 1
+  _sp_cd_werr=0
+  while IFS= read -r _sp_cd_line || [ -n "$_sp_cd_line" ]; do
+    if _sp_conf_assign "$_sp_cd_line" "$_sp_cd_fmt" && [ "$_SP_CONF_PKEY" = "$_sp_cd_key" ]; then
+      printf '# %s\n' "$_sp_cd_line" || _sp_cd_werr=1
+      continue
+    fi
+    printf '%s\n' "$_sp_cd_line" || _sp_cd_werr=1
+  done <"$_sp_cd_file" >"$_sp_cd_tmp"
+  if [ "$_sp_cd_werr" -ne 0 ]; then
+    rm -f "$_sp_cd_tmp"
+    log_error "failed to write the file: $_sp_cd_file"
+    return 1
+  fi
+  chmod 600 "$_sp_cd_tmp" 2>/dev/null || true
+  if ! mv -f "$_sp_cd_tmp" "$_sp_cd_file"; then
+    rm -f "$_sp_cd_tmp"
+    return 1
+  fi
+  _sp_conf_layer_del "$_sp_cd_key"
+  return 0
+}
+
+conf_keys() {
+  _sp_ck_file=${SK_CONF_FILE:-}
+  _sp_ck_layer_k=""
+  _sp_ck_i=0
+  while [ "$_sp_ck_i" -lt "$SK_CONF_N" ]; do
+    eval "_sp_ck_layer_k=\${SK_CONF_KEY_${_sp_ck_i}-}"
+    printf '%s\n' "$_sp_ck_layer_k"
+    _sp_ck_i=$((_sp_ck_i + 1))
+  done
+  if [ -z "$_sp_ck_file" ] || [ ! -f "$_sp_ck_file" ]; then
+    return 0
+  fi
+  while IFS= read -r _sp_ck_line || [ -n "$_sp_ck_line" ]; do
+    case "$_sp_ck_line" in
+      '' | '#'*) continue ;;
+    esac
+    if _sp_conf_assign "$_sp_ck_line" "${SK_CONF_FORMAT:-auto}"; then
+      if [ -n "$_SP_CONF_PKEY" ] && ! _sp_conf_layer_has "$_SP_CONF_PKEY"; then
+        printf '%s\n' "$_SP_CONF_PKEY"
+      fi
+    fi
+  done <"$_sp_ck_file"
+  return 0
+}
+
+_SK_POSIX_CONF=""
 
 # ---- 版本比较（纯 POSIX 分段比较）----
 
@@ -787,27 +2222,25 @@ _sk_posix_lock_path() {
 
 # lock_acquire NAME [TIMEOUT] —— 拿锁（拿到即进清理栈）
 lock_acquire() {
-  if [ "$#" -lt 1 ] || [ -z "$1" ]; then
-    log_error "invalid lock name"
-    return 2
-  fi
-  case "$1" in
-    . | .. | *[!A-Za-z0-9_.-]*)
-      log_error "invalid lock name: $1"
+  case "${1:-}" in
+    '' | . | .. | *[!A-Za-z0-9_.-]*)
+      log_error "invalid lock name: ${1:-}"
       return 2
       ;;
   esac
   _sp_lk_path=$(_sk_posix_lock_path "$1")
-  _sp_lk_wait=0
-  if [ "$#" -ge 2 ]; then
-    _sp_lk_wait=$2
-  fi
+  _sp_lk_wait=${2:-0}
+  case "$_sp_lk_wait" in
+    '' | *[!0-9]*) _sp_lk_wait=0 ;;
+  esac
   _sp_lk_tries=0
   _sp_lk_stale=0
   while :; do
     if mkdir "$_sp_lk_path" 2>/dev/null; then
       printf '%s\n' "$$" >"$_sp_lk_path/pid" 2>/dev/null || true
-      trap_push "lock_release $1"
+      # 与主库 _sk_lock_hook 同一口径：清理栈里挂的是**静默**清理，
+      # 不是公开的 lock_release —— 否则退出时碰到别人的锁会多打一条错误。
+      trap_push "_sk_posix_lock_cleanup $1"
       trap_install
       return 0
     fi
@@ -824,8 +2257,9 @@ lock_acquire() {
     fi
     _sp_lk_pid=$(cat "$_sp_lk_path/pid" 2>/dev/null || true)
     if [ -n "$_sp_lk_pid" ] && kill -0 "$_sp_lk_pid" 2>/dev/null; then
-      log_error "another instance is running: $1 ($_sp_lk_pid)"
-      return 1
+      # 与主库同一口径：被活着的实例占用 ⇒ 退 3（SK_PRECOND），消息带锁目录路径
+      log_error "another instance is running: $1 ($_sp_lk_path)"
+      return 3
     fi
     # 僵尸锁：持有者已经没了 ⇒ 回收（但只回收有限次）
     if [ "$_sp_lk_stale" -lt 3 ]; then
@@ -834,8 +2268,8 @@ lock_acquire() {
       continue
     fi
     if [ "$_sp_lk_wait" -gt 0 ] && [ "$_sp_lk_tries" -ge "$_sp_lk_wait" ]; then
-      log_error "another instance is running: $1"
-      return 1
+      log_error "another instance is running: $1 ($_sp_lk_path)"
+      return 3
     fi
     _sp_lk_tries=$((_sp_lk_tries + 1))
     sleep 1
@@ -844,27 +2278,85 @@ lock_acquire() {
 
 # lock_release NAME —— 放锁
 lock_release() {
-  if [ "$#" -lt 1 ] || [ -z "$1" ]; then
-    return 2
-  fi
+  # 与主库 _sk_lock_name_ok 同一口径：名字会变成路径，必须先挡住 ../ 与斜杠
+  case "${1:-}" in
+    '' | . | .. | *[!A-Za-z0-9_.-]*)
+      log_error "invalid lock name: ${1:-}"
+      return 2
+      ;;
+  esac
   _sp_lr_path=$(_sk_posix_lock_path "$1")
   if [ ! -d "$_sp_lr_path" ]; then
-    # 锁已经不在了 ⇒ 但清理栈里可能还挂着一条 release ⇒ 照样摘掉，
+    # 锁已经不在了 ⇒ 但清理栈里可能还挂着一条清理 ⇒ 照样摘掉，
     # 否则退出时它还会再跑一次（那时锁可能已经被别人拿到了）。
-    _sk_posix_trap_forget "lock_release $1"
+    _sk_posix_trap_forget "_sk_posix_lock_cleanup $1"
     return 0
   fi
   # 只删**自己持有**的锁（#171）：
   # 原来无条件 rm -rf ⇒ 手动释放后锁被别人拿到 ⇒ 退出清理栈再跑一次
   # release ⇒ 把**别人**的锁删掉 ⇒ 两边都能进临界区 ⇒ 互斥静默失效。
   _sp_lr_pid=$(cat "$_sp_lr_path/pid" 2>/dev/null || true)
-  if [ -n "$_sp_lr_pid" ] && [ "$_sp_lr_pid" != "$$" ]; then
-    log_error "the lock is held by another process: $1 (pid $_sp_lr_pid)"
+  # pid 文件缺失/为空时也不能当自己的锁删（与主库 [ "$__pid" != "$$" ] 一致）
+  if [ "$_sp_lr_pid" != "$$" ]; then
+    log_error "lock is held by another process: $1 (pid ${_sp_lr_pid:-?})"
     return 3
   fi
   rm -rf "$_sp_lr_path" 2>/dev/null || true
   # 告诉清理栈「这条已经手工做过了」⇒ 退出时不要再跑。
-  _sk_posix_trap_forget "lock_release $1"
+  _sk_posix_trap_forget "_sk_posix_lock_cleanup $1"
+  return 0
+}
+
+# require_root —— 必须是 root 运行；否则返回 3（SK_PRECOND）
+require_root() {
+  if [ "$(id -u 2>/dev/null)" = "0" ]; then
+    return 0
+  fi
+  log_error "This action must be run as root"
+  return 3
+}
+
+# require_file PATH... —— 零参数返回 2（SK_USAGE）；有文件不存在返回 3（SK_PRECOND）
+require_file() {
+  if [ "$#" -lt 1 ]; then
+    log_error "Usage: require_file PATH..."
+    return 2
+  fi
+  for _sp_rf in "$@"; do
+    if [ ! -e "$_sp_rf" ]; then
+      log_error "Required file not found: $_sp_rf"
+      return 3
+    fi
+  done
+  return 0
+}
+
+# _sk_posix_lock_cleanup NAME —— 退出时的静默锁清理（对应主库 _sk_lock_cleanup_all）
+#
+# 只删**自己持有**的锁；别人的锁（或空 pid）不碰、也不报错 ——
+# 「拒绝并打印 lock is held by another process」是手动调 lock_release 时的语义。
+_sk_posix_lock_cleanup() {
+  _sp_lc_dir=$(_sk_posix_lock_path "${1:-}")
+  _sp_lc_pid=$(cat "$_sp_lc_dir/pid" 2>/dev/null || true)
+  if [ -n "${_sp_lc_pid:-}" ] && [ "$_sp_lc_pid" = "$$" ]; then
+    rm -rf "$_sp_lc_dir" 2>/dev/null || true
+  fi
+  _sk_posix_trap_forget "_sk_posix_lock_cleanup ${1:-}"
+  return 0
+}
+
+# lock_held NAME —— 返回码判断是否被占；被占时 stdout 输出持有者 pid
+lock_held() {
+  # 与主库 lock_held 同一口径：非法锁名静默退 2（不打印日志）
+  case "${1:-}" in
+    '' | . | .. | *[!A-Za-z0-9_.-]*) return 2 ;;
+  esac
+  _sp_lh_dir=$(_sk_posix_lock_path "$1")
+  if [ ! -d "$_sp_lh_dir" ]; then
+    return 1
+  fi
+  _sp_lh_pid=$(cat "$_sp_lh_dir/pid" 2>/dev/null || true)
+  printf '%s\n' "${_sp_lh_pid:-}"
   return 0
 }
 
@@ -937,6 +2429,42 @@ status_extra() {
 # 同时加载时后加载的那份会顶掉先加载的那份（语义一致，差别只在能不能拿到
 # 进程组）。按需只加载一份。
 
+# _sk_posix_proc_dir_trusted DIR —— 这个已经存在的目录能不能当运行时目录
+#
+#   只看「不是软链」不够：/tmp 是共享目录，攻击者可以先把目录建好（自己所有、777）
+#   ⇒ 我们 mkdir -p 对已存在的目录什么也不做 ⇒ pid 文件落在别人的目录里 ⇒
+#   他能改写内容（-1、别人的 pid）⇒ proc_stop 照单执行。
+#   判据：所有者是当前用户、组与其他人都不可写（只读放行：755 是 mkdir -p 的默认）。
+#
+#   用 ls -ldn 而不是 stat：stat 不是 POSIX 命令（设备侧 busybox 不一定有）；
+#   -n = 数字 uid/gid，不查用户名。只取前两个字段（权限位 / 数字 uid），
+#   目录名里有空格或通配符都不影响它们。
+_sk_posix_proc_dir_trusted() {
+  _sp_pdt_d="${1:-}"
+  _sp_pdt_uid=$(id -u 2>/dev/null) || return 1
+  [ -n "$_sp_pdt_uid" ] || return 1
+  # shellcheck disable=SC2012 # find 给不出「所有者 + 权限位」的可移植口径
+  # （GNU 的 -printf 不是 POSIX / busybox 都有；ls -ldn 是唯一可移植读法，
+  #  且这里只取前两个字段 —— 目录名里有空格、通配符都不参与解析）
+  _sp_pdt_meta=$(ls -ldn "$_sp_pdt_d" 2>/dev/null | awk '{ print $1 " " $3; exit }')
+  [ -n "$_sp_pdt_meta" ] || return 1
+  _sp_pdt_perm=${_sp_pdt_meta%% *}
+  _sp_pdt_owner=${_sp_pdt_meta#* }
+  # 至少 10 位（macOS 的 ls 会在权限位后加 @/+ 表示扩展属性/ACL，不能要求正好 10 位）
+  case "$_sp_pdt_perm" in
+    ??????????*) ;;
+    *) return 1 ;;
+  esac
+  # -n 被忽略（有些精简 ls）时第三列是用户名 ⇒ 两种写法都认，取不到就拒
+  [ "$_sp_pdt_owner" = "$_sp_pdt_uid" ] || [ "$_sp_pdt_owner" = "$(id -un 2>/dev/null)" ] || return 1
+  # 权限位是 d rwx rwx rwx：第 6 位是组写位，第 9 位是其他人写位
+  _sp_pdt_rest=${_sp_pdt_perm#?????}
+  case "$_sp_pdt_rest" in w*) return 1 ;; esac
+  _sp_pdt_rest=${_sp_pdt_perm#????????}
+  case "$_sp_pdt_rest" in w*) return 1 ;; esac
+  return 0
+}
+
 # _sk_posix_proc_dir —— 运行时目录（pid 文件与日志都在这儿）
 _sk_posix_proc_dir() {
   _sp_pd_dir="${SHELLKIT_PROC_DIR:-}"
@@ -954,6 +2482,12 @@ _sk_posix_proc_dir() {
     }
     chmod 700 "$_sp_pd_dir" 2>/dev/null || true
   fi
+  # 「建得出来」不等于「可以信任」：目录可能本来就存在（别人建的）；
+  # 建完也要验 —— 建与验之间被抢先落一个同名目录，就是同一个洞。
+  if ! _sk_posix_proc_dir_trusted "$_sp_pd_dir"; then
+    log_error "refusing to use an unsafe runtime directory (must be owned by the current user and not writable by other users): $_sp_pd_dir"
+    return 3
+  fi
   printf '%s' "$_sp_pd_dir"
 }
 
@@ -963,6 +2497,19 @@ _sk_posix_proc_valid_name() {
   case "${1:-}" in
     '' | . | ..) return 1 ;;
     *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  return 0
+}
+
+# _sk_posix_proc_valid_pid PID —— pid 文件里的内容能不能当 pid 用（只认正整数）
+#
+#   pid 文件是磁盘上的状态：kill -0 -1 会成功（发给当前用户所有进程）
+#   ⇒ 「-1」会被判成「进程还活着」；随后 kill -TERM -1 会打掉调用方
+#   自己的所有进程。0（整个进程组）、带空格、空串同理，一律不当 pid 用。
+_sk_posix_proc_valid_pid() {
+  case "${1:-}" in
+    '' | *[!0-9]*) return 1 ;;
+    0*) return 1 ;;
   esac
   return 0
 }
@@ -1039,13 +2586,53 @@ _sk_posix_proc_state_is_dead() {
 #   查不到状态时退化成 kill -0（判据变粗：僵尸会被当成活着，pid 文件不会自动清）。
 _sk_posix_proc_alive() {
   _sp_pa_pid="${1:-}"
-  [ -n "$_sp_pa_pid" ] || return 1
+  # 先判内容再问内核：kill -0 对 -1 / 0 这种「不是 pid 的 pid」也会成功
+  _sk_posix_proc_valid_pid "$_sp_pa_pid" || return 1
   kill -0 "$_sp_pa_pid" 2>/dev/null || return 1
   _sp_pa_state=$(_sk_posix_proc_state "$_sp_pa_pid") || _sp_pa_state=""
   if [ -n "$_sp_pa_state" ] && _sk_posix_proc_state_is_dead "$_sp_pa_state"; then
     return 1
   fi
   return 0
+}
+
+# _sk_posix_proc_start_token PID —— 这个 pid 的启动标识（用来识别 pid 复用）
+#
+#   pid 会被复用：pid 文件里那个数字对应的进程死了之后，同一个 pid 可能落到
+#   别的进程上 ⇒ 只凭数字就 kill 会打到无关进程上。
+#     Linux     —— /proc/<pid>/stat 去掉 pid 与 comm 之后的第 20 段（启动滴答数）；
+#     BSD/macOS —— ps -o lstart=（LC_ALL=C 钉死措辞、TZ=UTC 钉住时区：
+#                  调用方中途改 TZ 不会让同一进程算出两个 token）。
+#   取不到返回 1 ⇒ 调用方退化成「只凭 pid」（老行为）。
+_sk_posix_proc_start_token() {
+  _sp_tok_pid="${1:-}"
+  _sk_posix_proc_valid_pid "$_sp_tok_pid" || return 1
+  _sp_tok_rest=$(sed 's/^.*) //' "/proc/$_sp_tok_pid/stat" 2>/dev/null || true)
+  if [ -n "$_sp_tok_rest" ]; then
+    # shellcheck disable=SC2086
+    set -- $_sp_tok_rest
+    if [ "$#" -ge 20 ]; then
+      printf 'lin:%s' "${20}"
+      return 0
+    fi
+  fi
+  _sp_tok_rest=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$_sp_tok_pid" 2>/dev/null | tail -n 1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  [ -n "$_sp_tok_rest" ] || return 1
+  printf 'ps:%s' "$_sp_tok_rest"
+}
+
+# _sk_posix_proc_identity_ok DIR NAME PID —— pid 文件里那个 pid 还是当初那一个进程吗
+#
+#   身份文件不存在（老版本起的进程）或读不出启动标识 ⇒ 判不了 ⇒ 放行（老行为）；
+#   判得了就必须逐字相同，不同就是 pid 被复用 ⇒ 调用方不许 kill。
+_sk_posix_proc_identity_ok() {
+  _sp_ido_dir="${1:-}"
+  _sp_ido_name="${2:-}"
+  _sp_ido_pid="${3:-}"
+  _sp_ido_rec=$(cat "$_sp_ido_dir/$_sp_ido_name.start" 2>/dev/null || true)
+  [ -n "$_sp_ido_rec" ] || return 0
+  _sp_ido_cur=$(_sk_posix_proc_start_token "$_sp_ido_pid") || return 0
+  [ "$_sp_ido_rec" = "$_sp_ido_cur" ]
 }
 
 # _sk_posix_proc_pgid PID —— 这个进程的进程组 id
@@ -1206,6 +2793,7 @@ proc_start() {
   fi
   _sp_s_dir=$(_sk_posix_proc_dir) || return 3
   _sp_s_pidfile="$_sp_s_dir/$_sp_s_name.pid"
+  _sp_s_idfile="$_sp_s_dir/$_sp_s_name.start"
   _sp_s_logfile="$_sp_s_dir/$_sp_s_name.log"
   if [ -L "$_sp_s_pidfile" ]; then
     log_error "refusing to write through a symlink: $_sp_s_pidfile"
@@ -1214,12 +2802,14 @@ proc_start() {
   # 已经在跑 ⇒ 不再拉第二份（两份进程抢同一个端口）
   if [ -f "$_sp_s_pidfile" ]; then
     _sp_s_old=$(cat "$_sp_s_pidfile" 2>/dev/null || true)
-    if _sk_posix_proc_alive "$_sp_s_old"; then
+    # 「还活着」还不够：那个 pid 可能已经被别人复用了 —— 复用后 kill 会打到无关进程
+    if _sk_posix_proc_alive "$_sp_s_old" &&
+      _sk_posix_proc_identity_ok "$_sp_s_dir" "$_sp_s_name" "$_sp_s_old"; then
       log_error "the process is already running: $_sp_s_name ($_sp_s_old)"
       return 3
     fi
-    # 僵尸 pid 文件：清掉，否则下次 start 会误判「已经在跑」
-    rm -f "$_sp_s_pidfile" 2>/dev/null || true
+    # 僵尸 pid 文件 / 复用后的旧 pid：清掉，否则下次 start 会误判「已经在跑」
+    rm -f "$_sp_s_pidfile" "$_sp_s_idfile" 2>/dev/null || true
   fi
   _sk_posix_proc_spawn "$_sp_s_pidfile" "$_sp_s_logfile" "$@" || return 1
   # 等 pid 文件落地（子进程写的）：最多 5 秒
@@ -1234,11 +2824,22 @@ proc_start() {
   _sp_s_pid=$(cat "$_sp_s_pidfile" 2>/dev/null || true)
   case "$_sp_s_pid" in
     '' | *[!0-9]*)
-      rm -f "$_sp_s_pidfile" 2>/dev/null || true
+      rm -f "$_sp_s_pidfile" "$_sp_s_idfile" 2>/dev/null || true
       log_error "the process did not report its pid: $_sp_s_name"
       return 1
       ;;
   esac
+  # 启动标识在**判活之前**取：之后进程可能被系统回收、pid 被复用
+  _sp_s_token=$(_sk_posix_proc_start_token "$_sp_s_pid") || _sp_s_token=""
+  if [ -n "$_sp_s_token" ]; then
+    if ! printf '%s\n' "$_sp_s_token" >"$_sp_s_idfile.tmp" 2>/dev/null ||
+      ! mv -f "$_sp_s_idfile.tmp" "$_sp_s_idfile" 2>/dev/null; then
+      rm -f "$_sp_s_idfile.tmp" 2>/dev/null || true
+      log_warn "cannot record the process start time; the pid is the only identity: $_sp_s_name"
+    fi
+  else
+    rm -f "$_sp_s_idfile" 2>/dev/null || true
+  fi
   # 拉起来就退出（命令本身有问题：不存在、参数错、立刻崩）⇒ 明确报错
   _sk_posix_sleep_frac 0.3
   if ! _sk_posix_proc_alive "$_sp_s_pid"; then
@@ -1250,7 +2851,7 @@ proc_start() {
     else
       kill -TERM "$_sp_s_pid" 2>/dev/null || true
     fi
-    rm -f "$_sp_s_pidfile" 2>/dev/null || true
+    rm -f "$_sp_s_pidfile" "$_sp_s_idfile" 2>/dev/null || true
     log_error "the process exited immediately: $_sp_s_name (see $_sp_s_logfile)"
     return 1
   fi
@@ -1278,11 +2879,24 @@ proc_stop() {
   fi
   _sp_st_dir=$(_sk_posix_proc_dir) || return 3
   _sp_st_pidfile="$_sp_st_dir/$_sp_st_name.pid"
+  _sp_st_idfile="$_sp_st_dir/$_sp_st_name.start"
   # 没有 pid 文件 ⇒ 没在跑（停一个没跑的东西是成功，不是错误）
   [ -f "$_sp_st_pidfile" ] || return 0
   _sp_st_pid=$(cat "$_sp_st_pidfile" 2>/dev/null || true)
+  # 文件的**内容**不可信：不是正整数就当没有（kill -0 -1 会成功 ⇒ 判成「活着」）
+  if ! _sk_posix_proc_valid_pid "$_sp_st_pid"; then
+    log_warn "the pid file does not contain a valid pid; removing it: $_sp_st_pidfile"
+    rm -f "$_sp_st_pidfile" "$_sp_st_idfile" 2>/dev/null || true
+    return 0
+  fi
+  # 是正整数也还不够：那个 pid 可能已经被别的进程复用
+  if ! _sk_posix_proc_identity_ok "$_sp_st_dir" "$_sp_st_name" "$_sp_st_pid"; then
+    log_warn "the recorded pid now belongs to another process; not stopping it: $_sp_st_name ($_sp_st_pid)"
+    rm -f "$_sp_st_pidfile" "$_sp_st_idfile" 2>/dev/null || true
+    return 0
+  fi
   if ! _sk_posix_proc_alive "$_sp_st_pid"; then
-    rm -f "$_sp_st_pidfile" 2>/dev/null || true
+    rm -f "$_sp_st_pidfile" "$_sp_st_idfile" 2>/dev/null || true
     return 0
   fi
   _sp_st_pgid=$(_sk_posix_proc_group_of "$_sp_st_pid") || _sp_st_pgid=""
@@ -1331,7 +2945,7 @@ proc_stop() {
       return 3
     fi
   fi
-  rm -f "$_sp_st_pidfile" 2>/dev/null || true
+  rm -f "$_sp_st_pidfile" "$_sp_st_idfile" 2>/dev/null || true
   return 0
 }
 
@@ -1353,12 +2967,19 @@ proc_is_running() {
   fi
   _sp_ir_dir=$(_sk_posix_proc_dir) || return 3
   _sp_ir_pidfile="$_sp_ir_dir/$_sp_ir_name.pid"
+  _sp_ir_idfile="$_sp_ir_dir/$_sp_ir_name.start"
   [ -f "$_sp_ir_pidfile" ] || return 1
   _sp_ir_pid=$(cat "$_sp_ir_pidfile" 2>/dev/null || true)
+  # 内容不是正整数 / pid 已被复用 ⇒ 都不是「我们的进程还在跑」
+  if ! _sk_posix_proc_valid_pid "$_sp_ir_pid" ||
+    ! _sk_posix_proc_identity_ok "$_sp_ir_dir" "$_sp_ir_name" "$_sp_ir_pid"; then
+    rm -f "$_sp_ir_pidfile" "$_sp_ir_idfile" 2>/dev/null || true
+    return 1
+  fi
   if _sk_posix_proc_alive "$_sp_ir_pid"; then
     return 0
   fi
-  rm -f "$_sp_ir_pidfile" 2>/dev/null || true
+  rm -f "$_sp_ir_pidfile" "$_sp_ir_idfile" 2>/dev/null || true
   return 1
 }
 
@@ -1545,6 +3166,184 @@ require_cmd() {
       return 3
     fi
   done
+  return 0
+}
+
+# ---- 发行版与桌面探测（与主库同名同义）----
+
+# os_release_field KEY [FILE] —— 读 os-release 风格文件的字段值
+os_release_field() {
+  if [ "$#" -lt 1 ]; then
+    log_error "Usage: os_release_field KEY [FILE]"
+    return 2
+  fi
+  _sp_orf_key=$1
+  _sp_orf_file=${2:-}
+  if [ -z "$_sp_orf_key" ]; then
+    log_error "Usage: os_release_field KEY [FILE]"
+    return 2
+  fi
+  if [ -z "$_sp_orf_file" ]; then
+    for _sp_orf_f in /etc/os-release /usr/lib/os-release; do
+      if [ -r "$_sp_orf_f" ]; then
+        _sp_orf_file="$_sp_orf_f"
+        break
+      fi
+    done
+  fi
+  if [ -z "$_sp_orf_file" ] || [ ! -r "$_sp_orf_file" ]; then
+    return 0
+  fi
+  # 只认行首的 KEY= 这一种写法；KEY 用 awk 的 -v 传（当字符串，不当代码）
+  _sp_orf_v=$(awk -v k="$_sp_orf_key" 'index($0, k "=") == 1 && !f { print substr($0, length(k) + 2); f = 1 }' "$_sp_orf_file" 2>/dev/null) || _sp_orf_v=""
+  [ -n "$_sp_orf_v" ] || return 0
+  # 剥引号：前导一个、末尾一个，各自独立；剩下的中间若还带引号 => 整体不匹配（返回空）
+  case "$_sp_orf_v" in
+    \"*) _sp_orf_v=${_sp_orf_v#\"} ;;
+    \'*) _sp_orf_v=${_sp_orf_v#\'} ;;
+  esac
+  case "$_sp_orf_v" in
+    *\") _sp_orf_v=${_sp_orf_v%\"} ;;
+    *\') _sp_orf_v=${_sp_orf_v%\'} ;;
+  esac
+  case "$_sp_orf_v" in
+    *\"* | *\'*) _sp_orf_v='' ;;
+  esac
+  printf '%s' "$_sp_orf_v"
+  return 0
+}
+
+# os_distro_id [FILE] —— 小写的发行版 ID
+os_distro_id() {
+  _sp_odid_id=$(os_release_field ID "${1:-}") || _sp_odid_id=""
+  _sp_str_lower "$_sp_odid_id"
+  return 0
+}
+
+# os_distro_name [FILE] —— 发行版显示名（PRETTY_NAME，空则回退 NAME）
+os_distro_name() {
+  _sp_odn_v=$(os_release_field PRETTY_NAME "${1:-}") || _sp_odn_v=""
+  if [ -z "$_sp_odn_v" ]; then
+    _sp_odn_v=$(os_release_field NAME "${1:-}") || _sp_odn_v=""
+  fi
+  printf '%s' "$_sp_odn_v"
+  return 0
+}
+
+# _sp_os_pkg_family —— 按包管理器实测发行版族；没有支持的包管理器返回 1
+_sp_os_pkg_family() {
+  for _sp_opf_m in apt-get dnf yum zypper pacman apk; do
+    command -v "$_sp_opf_m" >/dev/null 2>&1 || continue
+    case "$_sp_opf_m" in
+      apt-get) printf '%s' 'debian' ;;
+      dnf | yum) printf '%s' 'rhel' ;;
+      zypper) printf '%s' 'suse' ;;
+      pacman) printf '%s' 'arch' ;;
+      apk) printf '%s' 'alpine' ;;
+    esac
+    return 0
+  done
+  return 1
+}
+
+# os_distro_family [FILE] —— 发行版族：debian|rhel|suse|arch|alpine|unknown
+# 判定顺序：包管理器实测（仅主机模式） -> ID_LIKE 词表 -> ID 词表
+os_distro_family() {
+  _sp_odf_file=${1:-}
+  if [ -z "$_sp_odf_file" ]; then
+    _sp_odf_fam=$(_sp_os_pkg_family) || _sp_odf_fam=""
+    if [ -n "$_sp_odf_fam" ]; then
+      printf '%s' "$_sp_odf_fam"
+      return 0
+    fi
+  fi
+  # 族判定 ②：ID_LIKE 词表（麒麟靠它区分服务器版 / 桌面版）
+  _sp_odf_like=$(_sp_str_lower "$(os_release_field ID_LIKE "$_sp_odf_file")") || _sp_odf_like=""
+  case "$_sp_odf_like" in
+    *debian* | *ubuntu* | *mint*)
+      printf '%s' 'debian'
+      return 0
+      ;;
+    *rhel* | *fedora* | *centos* | *euler* | *anolis* | *amzn*)
+      printf '%s' 'rhel'
+      return 0
+      ;;
+    *suse*)
+      printf '%s' 'suse'
+      return 0
+      ;;
+    *arch* | *manjaro*)
+      printf '%s' 'arch'
+      return 0
+      ;;
+    *alpine*)
+      printf '%s' 'alpine'
+      return 0
+      ;;
+  esac
+  # 族判定 ③：ID 词表兜底。kylin 刻意不入表 —— 服务器版基于 RHEL 系、桌面版基于 Ubuntu 系，
+  # 硬编码任何一个族都会误判一半场景，交由 ①实测 / ②ID_LIKE 决定
+  _sp_odf_id=$(_sp_str_lower "$(os_release_field ID "$_sp_odf_file")") || _sp_odf_id=""
+  case "$_sp_odf_id" in
+    debian | ubuntu | deepin | openkylin | uos | linuxmint | kali)
+      printf '%s' 'debian'
+      return 0
+      ;;
+    centos | rhel | rocky | almalinux | fedora | amzn | ol | openeuler | anolis)
+      printf '%s' 'rhel'
+      return 0
+      ;;
+    opensuse* | sles)
+      printf '%s' 'suse'
+      return 0
+      ;;
+    arch | manjaro)
+      printf '%s' 'arch'
+      return 0
+      ;;
+    alpine)
+      printf '%s' 'alpine'
+      return 0
+      ;;
+  esac
+  printf '%s' 'unknown'
+  return 0
+}
+
+# os_desktop_env —— 桌面环境：ukui|dde|gnome|kde|xfce|mate|cinnamon|lxqt|budgie|none
+# 与主库同一口径：所有线索拼成一个串，再按桌面类型优先级匹配（ukui > dde > kde > gnome > ...）
+os_desktop_env() {
+  _sp_ode_clues=''
+  for _sp_ode_v in "${XDG_CURRENT_DESKTOP:-}" "${XDG_SESSION_DESKTOP:-}" "${DESKTOP_SESSION:-}"; do
+    [ -n "$_sp_ode_v" ] || continue
+    _sp_ode_clues="$_sp_ode_clues $(_sp_str_lower "$_sp_ode_v")"
+  done
+  for _sp_ode_b in ukui-session kwin_x11 startdde dde-desktop gnome-session gnome-shell \
+    plasmashell startplasma-x11 xfce4-session mate-session cinnamon-session lxsession; do
+    command -v "$_sp_ode_b" >/dev/null 2>&1 || continue
+    _sp_ode_clues="$_sp_ode_clues $_sp_ode_b"
+  done
+  case "$_sp_ode_clues" in
+    *ukui*) printf '%s' 'ukui' ;;
+    *dde* | *deepin*) printf '%s' 'dde' ;;
+    *plasma* | *kde*) printf '%s' 'kde' ;;
+    *gnome*) printf '%s' 'gnome' ;;
+    *xfce*) printf '%s' 'xfce' ;;
+    *mate*) printf '%s' 'mate' ;;
+    *cinnamon*) printf '%s' 'cinnamon' ;;
+    *lxqt* | *lxsession*) printf '%s' 'lxqt' ;;
+    *budgie*) printf '%s' 'budgie' ;;
+    *) printf '%s' 'none' ;;
+  esac
+  return 0
+}
+
+# os_is_desktop —— 当前是否在桌面环境
+os_is_desktop() {
+  _sp_oid_env=$(os_desktop_env) || _sp_oid_env='none'
+  if [ -z "$_sp_oid_env" ] || [ "$_sp_oid_env" = 'none' ]; then
+    return 1
+  fi
   return 0
 }
 

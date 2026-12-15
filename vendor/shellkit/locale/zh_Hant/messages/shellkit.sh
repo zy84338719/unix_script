@@ -52,6 +52,7 @@ _sk_msg_lookup_shellkit() {
     'invalid configuration key') printf '%s' '非法的設定鍵名' ;;
     'configuration value must be a single line') printf '%s' '設定值只能是單行' ;;
     'configuration file is not initialized') printf '%s' '設定檔尚未初始化' ;;
+    'configuration file is not writable') printf '%s' '設定檔不可寫入' ;;
     'failed to write the file') printf '%s' '寫檔案失敗' ;;
     'invalid exit code') printf '%s' '非法的退出碼' ;;
     'Required command not found') printf '%s' '找不到必要的指令' ;;
@@ -101,6 +102,8 @@ _sk_msg_lookup_shellkit() {
     'invalid JSON response') printf '%s' '非法的 JSON 回應' ;;
     'JSON path not found') printf '%s' '找不到 JSON 路徑' ;;
     'invalid lock name') printf '%s' '非法的鎖名' ;;
+    'lock directory cannot be created') printf '%s' '鎖目錄無法創建' ;;
+    'lock directory is not writable') printf '%s' '鎖目錄不可寫' ;;
     'removing stale lock') printf '%s' '回收殘留鎖' ;;
     'another instance is running') printf '%s' '已有另一個實例在執行' ;;
     'lock is held by another process') printf '%s' '鎖被另一個程序持有' ;;
@@ -124,10 +127,14 @@ _sk_msg_lookup_shellkit() {
     'Unsupported package manager') printf '%s' '不支援的套件管理器' ;;
     'refusing to use a symlinked runtime directory') printf '%s' '拒絕使用符號連結指向的執行時目錄' ;;
     'cannot create the runtime directory') printf '%s' '建不出執行時目錄' ;;
+    'refusing to use an unsafe runtime directory (must be owned by the current user and not writable by other users)') printf '%s' '拒絕使用不安全的執行時目錄（必須屬於目前使用者，且群組與其他使用者不可寫）' ;;
     'invalid process name') printf '%s' '進程名非法' ;;
     'the process is already running') printf '%s' '進程已經在跑' ;;
     'the process group is unavailable; only the main process can be stopped') printf '%s' '進程組不可用：只能停主進程' ;;
+    'cannot record the process start time; the pid is the only identity') printf '%s' '無法記錄進程啟動識別：只能憑 pid 識別' ;;
     'the process exited immediately') printf '%s' '進程立刻退出了' ;;
+    'the pid file does not contain a valid pid; removing it') printf '%s' 'pid 檔案裡不是合法 pid，已刪除' ;;
+    'the recorded pid now belongs to another process; not stopping it') printf '%s' '記錄的 pid 現在屬於另一個進程，不再停止它' ;;
     'cannot stop the process') printf '%s' '停不掉這個進程' ;;
     'invalid interval') printf '%s' '間隔非法' ;;
     'invalid backoff') printf '%s' '退避上限非法' ;;

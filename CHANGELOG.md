@@ -15,6 +15,9 @@
   stale 灌入 + 后台补查被拉起、刷新锁在不重复起、TTL=0 仍同步阻塞
 
 ### 变更
+- **vendor/shellkit 全量同步 1.8.0 → 1.15.0**（上游 yi-nology/shellkit@f96ff4f = tag v1.15.0）：
+  跨 1.9.0 … 1.15.0；`vendor/shellkit.upstream` 同步点更新到 v1.15.0 的提交，
+  清单 `vendor/shellkit.sha256` 按 `tools/check_vendor.sh --update` 重生成（59 个文件）
 - **vendor/shellkit 全量同步 1.5.0 → 1.8.0**（上游 yi-nology/shellkit@76b03ab = tag v1.8.0）：
   跨 1.6.0 / 1.6.1 / 1.7.0 / 1.8.0 四个版本。副本侧：POSIX 子集新增设备侧前置批
   五个函数（`os_name` / `os_arch` / `os_is_root` / `os_has_cmd` / `require_cmd`），
